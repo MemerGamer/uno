@@ -59,6 +59,25 @@ public class Given_SkiaDrawingSession
 		Assert.AreEqual(Matrix4x4.CreateScale(2, 3, 1) * Matrix4x4.CreateTranslation(10, 20, 0), session.TotalMatrix);
 	}
 
+	[TestMethod]
+	public void When_Text_Paint_Uses_Neutral_Coverage()
+	{
+		using var paint = new SKPaint { Color = SKColors.Black.WithAlpha(128), IsAntialias = true };
+		using var neutral = SkiaDrawingSession.CreateNeutralCoveragePaint(paint);
+		Assert.IsNotNull(neutral);
+		Assert.IsNotNull(neutral.Shader);
+		Assert.AreEqual(paint.Color, neutral.Color);
+		Assert.IsNull(paint.Shader);
+	}
+
+	[TestMethod]
+	public void When_Text_Transform_Rotates_Then_Lcd_Is_Ineligible()
+	{
+		using var paint = new SKPaint();
+		Assert.IsTrue(SkiaDrawingSession.AllowsLcd(SKMatrix.Identity, paint));
+		Assert.IsFalse(SkiaDrawingSession.AllowsLcd(SKMatrix.CreateRotationDegrees(30), paint));
+	}
+
 	private static void AssertRoundTrips(Matrix4x4 matrix)
 	{
 		using var surface = SKSurface.Create(new SKImageInfo(16, 16));

@@ -198,13 +198,59 @@ internal class SkiaDrawingSession : IDrawingSession
 			return;
 		}
 
+		using var grayFont = font.NativeFont.Edging == SKFontEdging.SubpixelAntialias
+			&& LinuxFontRenderingSettings.Enabled && !AllowsLcd(_canvas.TotalMatrix, paint)
+			? new SKFont(font.NativeFont.Typeface, font.NativeFont.Size, font.NativeFont.ScaleX, font.NativeFont.SkewX)
+			{
+				Edging = SKFontEdging.Antialias,
+				Hinting = font.NativeFont.Hinting,
+				Subpixel = font.NativeFont.Subpixel,
+				BaselineSnap = font.NativeFont.BaselineSnap,
+				ForceAutoHinting = font.NativeFont.ForceAutoHinting,
+				LinearMetrics = font.NativeFont.LinearMetrics,
+				EmbeddedBitmaps = font.NativeFont.EmbeddedBitmaps,
+				Embolden = font.NativeFont.Embolden,
+			}
+			: null;
 		var builder = _textBlobBuilder ??= new SKTextBlobBuilder();
-		builder.AddPositionedRun(glyphs, font.NativeFont, MemoryMarshal.Cast<Vector2, SKPoint>(positions));
+		builder.AddPositionedRun(glyphs, grayFont ?? font.NativeFont, MemoryMarshal.Cast<Vector2, SKPoint>(positions));
 		using var blob = builder.Build();
 		if (blob is not null)
 		{
-			_canvas.DrawText(blob, 0, baselineY, paint);
+			using var coveragePaint = LinuxFontRenderingSettings.Enabled && LinuxFontRenderingSettings.Current.LinearCoverage
+				? CreateNeutralCoveragePaint(paint)
+				: null;
+			_canvas.DrawText(blob, 0, baselineY, coveragePaint ?? paint);
 		}
+	}
+
+	internal static bool AllowsLcd(SKMatrix matrix, SKPaint paint)
+		=> paint.Shader is null && paint.ColorFilter is null && paint.MaskFilter is null
+			&& paint.ImageFilter is null && paint.BlendMode == SKBlendMode.SrcOver
+			&& matrix.SkewX == 0 && matrix.SkewY == 0 && matrix.Persp0 == 0 && matrix.Persp1 == 0 && matrix.Persp2 == 1
+			&& matrix.ScaleX > 0 && matrix.ScaleY > 0 && float.IsFinite(matrix.ScaleX) && float.IsFinite(matrix.ScaleY);
+
+	// A solid shader behind an identity filter hides the paint luminance from Skia's glyph gamma table.
+	// This uses Skia's neutral coverage, which approximates the raw FreeType coverage blended by Qt and Cairo.
+	internal static SKPaint? CreateNeutralCoveragePaint(SKPaint paint)
+	{
+		if (!paint.IsAntialias || paint.Shader is not null || paint.ColorFilter is not null)
+		{
+			return null;
+		}
+
+		using var identity = SKColorFilter.CreateColorMatrix(
+		[
+			1, 0, 0, 0, 0,
+			0, 1, 0, 0, 0,
+			0, 0, 1, 0, 0,
+			0, 0, 0, 1, 0,
+		]);
+		using var color = SKShader.CreateColor(paint.Color.WithAlpha(255));
+		using var shader = color.WithColorFilter(identity);
+		var result = paint.Clone();
+		result.Shader = shader;
+		return result;
 	}
 
 	public void DrawPaths(ReadOnlySpan<PathInstance> instances, Color color)
