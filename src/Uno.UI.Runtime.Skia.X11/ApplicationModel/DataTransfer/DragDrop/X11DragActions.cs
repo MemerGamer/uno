@@ -63,6 +63,13 @@ internal static class X11DragActions
 		_ => DataPackageOperation.None
 	};
 
+	internal static (DataPackageView Data, DataPackageOperation Allowed) CreateTargetData(
+		DataPackage package, DataPackageOperation sourceActions, DataPackageOperation requested)
+	{
+		package.RequestedOperation = requested;
+		return (package.GetView(), TargetAllowed(sourceActions, requested));
+	}
+
 	// Target side: what a drop may do. A source's XdndActionList lists its actions. Without one (KWin's bridge for Wayland
 	// sources publishes none) the requested action can change with the modifiers during the drag, while the operations of
 	// Uno's drag are fixed when it starts, so every action is allowed and XdndStatus reports only the requested one or Copy.

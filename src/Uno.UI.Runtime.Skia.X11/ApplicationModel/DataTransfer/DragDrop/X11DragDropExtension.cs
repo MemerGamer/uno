@@ -228,8 +228,8 @@ internal class X11DragDropExtension : IImmediateDragDropExtension
 			var formats = session.AvailableFormats;
 			X11ClipboardExtension.FillDataPackage(_host.RootX11Window, XdndSelection, package, formats, eager: false);
 
-			var operations = X11DragActions.TargetAllowed(session.SourceActions, session.Requested);
-			var info = new CoreDragInfo(new DragEventSource(position), package.GetView(), operations);
+			var (data, operations) = X11DragActions.CreateTargetData(package, session.SourceActions, session.Requested);
+			var info = new CoreDragInfo(new DragEventSource(position), data, operations);
 			info.RegisterCompletedCallback(result => Complete(session, result));
 			session.Info = info;
 
@@ -240,6 +240,10 @@ internal class X11DragDropExtension : IImmediateDragDropExtension
 
 			_coreDragDropManager.DragStarted(info);
 			_acceptancePoll = new Timer(_ => X11XamlRootHost.QueueAction(_host, PollAcceptance), null, _acceptancePollInterval, _acceptancePollInterval);
+		}
+		else
+		{
+			session.Info.Data.RequestedOperation = session.Requested;
 		}
 
 		UpdateStatus(session, _coreDragDropManager.ProcessMoved(new DragEventSource(position)), force: true);
