@@ -16,6 +16,11 @@ on:
         default: 6.7.135-wayland.5
         type: string
 
+      artifact_only:
+        description: 'Build test artifacts from a host branch without creating a tag or release'
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -53,6 +58,7 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ONLY: ${{ inputs.artifact_only }}
         run: |
           version=$INPUT_VERSION
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
@@ -63,7 +69,11 @@ jobs:
           test -f src/Uno.UI.Runtime.Skia.Wayland/Uno.UI.Runtime.Skia.Wayland.csproj
           test -f build/wayland/build-local-packages.sh
           # A port-line ref must never supply the LinuxFiles host packages.
-          git merge-base --is-ancestor HEAD refs/remotes/origin/wayland/host
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$ARTIFACT_ONLY" == true ]]; then
+            git merge-base --is-ancestor refs/remotes/origin/wayland/host HEAD
+          else
+            git merge-base --is-ancestor HEAD refs/remotes/origin/wayland/host
+          fi
           sha=$(git rev-parse HEAD)
           if git rev-parse --verify "refs/tags/$tag" >/dev/null 2>&1; then
             test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$sha"
@@ -135,6 +145,7 @@ jobs:
           retention-days: 30
 
   release:
+    if: github.event_name != 'workflow_dispatch' || !inputs.artifact_only
     needs: [prepare, packages]
     runs-on: ubuntu-latest
     timeout-minutes: 15
