@@ -1466,9 +1466,27 @@ namespace Microsoft.UI.Xaml.Controls
 			}
 
 			var index = IndexFromItem(item);
-			var containerFromIndex = index == -1 ? null : MaterializedContainers.FirstOrDefault(materializedContainer => Equals(IndexFromContainer(materializedContainer), index));
+			var containerFromIndex = index == -1 ? null : MaterializedContainers.FirstOrDefault(container => IsContainerAtIndex(container, index));
 			EnsureContainerItemsControlProperty(containerFromIndex);
 			return containerFromIndex;
+		}
+
+		private bool IsContainerAtIndex(DependencyObject container, int index)
+		{
+			var containerIndex = IndexFromContainerInner(container);
+			if (containerIndex < 0)
+			{
+				return Items.IndexOf(container) == index;
+			}
+
+			// Only read the source item for containers that can match this index.
+			return containerIndex == index && IsValidContainerForIndex(container, index);
+		}
+
+		private bool IsValidContainerForIndex(DependencyObject container, int index)
+		{
+			var item = ItemFromIndex(index);
+			return !IsItemItsOwnContainer(item) || Equals(container, item);
 		}
 
 		public int IndexFromContainer(DependencyObject container)
@@ -1481,9 +1499,7 @@ namespace Microsoft.UI.Xaml.Controls
 			}
 			else
 			{
-				var item = ItemFromIndex(index);
-				if (!IsItemItsOwnContainer(item) ||
-					Equals(container, item))
+				if (IsValidContainerForIndex(container, index))
 				{
 					return index;
 				}

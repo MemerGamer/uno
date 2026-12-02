@@ -52,6 +52,38 @@ namespace Uno.UI.RuntimeTests.Tests.Windows_UI_Xaml_Controls
 	{
 		private ResourceDictionary _testsResources;
 
+		[TestMethod]
+		[RunsOnUIThread]
+		public void When_SelectedItems_Are_Added_And_Cleared()
+		{
+			var first = new object();
+			var second = new object();
+			var sut = new GridView
+			{
+				ItemsSource = new[] { first, second },
+				SelectionMode = ListViewSelectionMode.Multiple,
+			};
+			var changes = new List<SelectionChangedEventArgs>();
+			sut.SelectionChanged += (_, args) => changes.Add(args);
+
+			sut.SelectedItems.Add(second);
+			sut.SelectedItems.Add(first);
+			Assert.AreSame(second, sut.SelectedItem);
+			Assert.AreEqual(1, sut.SelectedIndex);
+
+			sut.SelectedItems.Clear();
+			sut.SelectedItems.Clear();
+			Assert.IsEmpty(sut.SelectedItems);
+			Assert.IsNull(sut.SelectedItem);
+			Assert.AreEqual(-1, sut.SelectedIndex);
+
+			Assert.HasCount(3, changes);
+			Assert.AreSame(second, changes[0].AddedItems.Single());
+			Assert.AreSame(first, changes[1].AddedItems.Single());
+			CollectionAssert.AreEqual(new[] { second, first }, changes[2].RemovedItems.ToArray());
+			Assert.IsEmpty(changes[2].AddedItems);
+		}
+
 		[TestInitialize]
 		public void Init()
 		{
