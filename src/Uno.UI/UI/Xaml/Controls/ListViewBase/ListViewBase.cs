@@ -45,7 +45,6 @@ namespace Microsoft.UI.Xaml.Controls
 		internal override bool IsSingleSelection => SelectionMode == ListViewSelectionMode.Single;
 		internal bool IsSelectionMultiple => SelectionMode == ListViewSelectionMode.Multiple || SelectionMode == ListViewSelectionMode.Extended;
 		private bool _modifyingSelectionInternally;
-		private readonly List<object> _oldSelectedItems = new List<object>();
 
 		/// <summary>
 		/// Whether an incremental data loading request is currently under way.
@@ -61,7 +60,7 @@ namespace Microsoft.UI.Xaml.Controls
 		{
 			Initialize();
 
-			var selectedItems = new ObservableCollection<object>();
+			var selectedItems = new SelectedItemsCollection();
 			selectedItems.CollectionChanged += OnSelectedItemsCollectionChanged;
 			SelectedItems = selectedItems;
 		}
@@ -252,13 +251,16 @@ namespace Microsoft.UI.Xaml.Controls
 			if (_modifyingSelectionInternally)
 			{
 				//Internal operations that modify the list are responsible for invoking SelectionChanged, etc if necessary
-				_oldSelectedItems.Clear();
-				_oldSelectedItems.AddRange(SelectedItems);
 				return;
 			}
 
 			var items = GetItems();
-			if (items == null && _oldSelectedItems.Any())
+			var clearedItems = e.Action == NotifyCollectionChangedAction.Reset
+				? ((SelectedItemsCollection)sender).ClearedItems
+				: null;
+			var previousCount = clearedItems?.Length
+				?? (SelectedItems.Count - (e.NewItems?.Count ?? 0) + (e.OldItems?.Count ?? 0));
+			if (items == null && previousCount != 0)
 			{
 				// The list is being reset therefore we just need to reset the selection
 				ResetSelection();
@@ -275,7 +277,7 @@ namespace Microsoft.UI.Xaml.Controls
 			else
 			{
 				validAdditions = Array.Empty<object>();
-				validRemovals = _oldSelectedItems.Where(item => items.Contains(item)).ToObjectArray();
+				validRemovals = clearedItems.Where(item => items.Contains(item)).ToObjectArray();
 			}
 			try
 			{
@@ -305,8 +307,27 @@ namespace Microsoft.UI.Xaml.Controls
 			{
 				InvokeSelectionChanged(validRemovals, validAdditions);
 			}
-			_oldSelectedItems.Clear();
-			_oldSelectedItems.AddRange(SelectedItems);
+		}
+
+		private sealed class SelectedItemsCollection : ObservableCollection<object>
+		{
+			internal object[] ClearedItems { get; private set; }
+
+			protected override void ClearItems()
+			{
+				// Reset notifications do not include the removed items.
+				CheckReentrancy();
+				var previous = ClearedItems;
+				ClearedItems = this.ToArray();
+				try
+				{
+					base.ClearItems();
+				}
+				finally
+				{
+					ClearedItems = previous;
+				}
+			}
 		}
 
 		private void TryUpdateSelectorItemIsSelected(object[] items, bool isSelected)
@@ -323,8 +344,6 @@ namespace Microsoft.UI.Xaml.Controls
 			{
 				_modifyingSelectionInternally = true;
 
-				_oldSelectedItems.Clear();
-				_oldSelectedItems.AddRange(SelectedItems);
 				SelectedItems.Clear();
 			}
 			finally
