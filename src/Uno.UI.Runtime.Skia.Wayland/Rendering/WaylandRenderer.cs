@@ -13,6 +13,7 @@ internal sealed class WaylandRenderer : IDisposable
 	private readonly WlShm _shm;
 	private readonly Action<Action> _postToOwner;
 	private readonly WaylandFrameScheduler _scheduler;
+	private readonly Func<bool> _canDraw;
 	private readonly Func<SKSurface, GRContext?, bool> _draw;
 	private readonly Func<Func<bool>, bool> _prepareCommit;
 	private WaylandEglRenderer? _egl;
@@ -31,10 +32,11 @@ internal sealed class WaylandRenderer : IDisposable
 	public event EventHandler? BackendChanged;
 
 	// Both frame paths validate the GPU context before the host draws its retained layer.
-	public WaylandRenderer(IntPtr display, WlSurface surface, WlShm shm, WpViewport? viewport, Func<SKSurface, GRContext?, bool> draw, Action<GRContext?> produceUnpresentedFrame, Action releaseRetainedLayer, Action<Action> postToOwner, Func<Func<bool>, bool> prepareCommit, Func<long> getGeneration, Func<long, bool> frameOpportunity, Action<bool> attemptActive, bool forceSoftware = false)
+	public WaylandRenderer(IntPtr display, WlSurface surface, WlShm shm, WpViewport? viewport, Func<bool> canDraw, Func<SKSurface, GRContext?, bool> draw, Action<GRContext?> produceUnpresentedFrame, Action releaseRetainedLayer, Action<Action> postToOwner, Func<Func<bool>, bool> prepareCommit, Func<long> getGeneration, Func<long, bool> frameOpportunity, Action<bool> attemptActive, bool forceSoftware = false)
 	{
 		_surface = surface;
 		_shm = shm;
+		_canDraw = canDraw;
 		_draw = draw;
 		_prepareCommit = prepareCommit;
 		_postToOwner = postToOwner;
@@ -118,6 +120,10 @@ internal sealed class WaylandRenderer : IDisposable
 		if (!_configured)
 		{
 			return WaylandRenderResult.BufferUnavailable;
+		}
+		if (!_canDraw())
+		{
+			return WaylandRenderResult.ContentRejected;
 		}
 		var size = BufferSize;
 		if (_egl is { } egl)

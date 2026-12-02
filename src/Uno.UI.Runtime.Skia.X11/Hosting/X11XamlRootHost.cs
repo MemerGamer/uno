@@ -88,7 +88,7 @@ internal partial class X11XamlRootHost : IXamlRootHost
 	private static readonly Stopwatch _stopwatch = Stopwatch.StartNew();
 
 	private readonly DispatcherTimer _configureTimer = new DispatcherTimer();
-	private long _lastConfigureTime;
+	private TimeSpan? _lastConfigureTime;
 	private int _configureScheduled;
 
 	public X11Window RootX11Window => _x11Window!.Value;
@@ -110,8 +110,7 @@ internal partial class X11XamlRootHost : IXamlRootHost
 		_configureTimer.Tick += (_, _) =>
 		{
 			_configureTimer.Stop();
-			_configureScheduled = 0;
-			_configureCallback();
+			ApplyConfigureCallback();
 		};
 
 		_applicationView = ApplicationView.GetForWindowId(winUIWindow.AppWindow.Id);
@@ -673,22 +672,35 @@ internal partial class X11XamlRootHost : IXamlRootHost
 	{
 		if (Interlocked.Exchange(ref _configureScheduled, 1) == 0)
 		{
-			// Don't use ticks, which seem to mess things up for some reason
-			var now = _stopwatch.ElapsedMilliseconds;
-			var delta = now - Interlocked.Exchange(ref _lastConfigureTime, now);
-			if (delta > TimeSpan.FromSeconds(1.0 / X11ApplicationHost.RenderFrameRate).TotalMilliseconds)
+			QueueAction(this, ScheduleConfigureCallback);
+		}
+	}
+
+	// UI thread. Keep one pending callback, which reads the latest geometry when it runs.
+	private void ScheduleConfigureCallback()
+	{
+		var frameInterval = TimeSpan.FromSeconds(1.0 / X11ApplicationHost.RenderFrameRate);
+		if (_lastConfigureTime is { } lastConfigureTime)
+		{
+			var remaining = frameInterval - (_stopwatch.Elapsed - lastConfigureTime);
+			if (remaining > TimeSpan.Zero)
 			{
-				QueueAction(this, () =>
-				{
-					_configureScheduled = 0;
-					_configureCallback();
-				});
-			}
-			else
-			{
-				_configureTimer.Interval = TimeSpan.FromTicks(delta);
+				_configureTimer.Interval = remaining;
 				_configureTimer.Start();
+				return;
 			}
+		}
+
+		ApplyConfigureCallback();
+	}
+
+	private void ApplyConfigureCallback()
+	{
+		Interlocked.Exchange(ref _configureScheduled, 0);
+		if (!_closed.Task.IsCompleted)
+		{
+			_lastConfigureTime = _stopwatch.Elapsed;
+			_configureCallback();
 		}
 	}
 

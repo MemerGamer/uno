@@ -67,7 +67,7 @@ internal sealed class WaylandXamlRootHost : IXamlRootHost, IDisposable
 			{
 				try
 				{
-					_renderer = new WaylandRenderer(connection.Display.NativeHandle, surface, connection.Shm, viewport, Draw, RenderContent, ReleaseRetainedLayer, _renderThread.Post, PrepareCommit, () => _readiness.RenderGeneration, frameOpportunity, attemptActive);
+					_renderer = new WaylandRenderer(connection.Display.NativeHandle, surface, connection.Shm, viewport, CanDraw, Draw, RenderContent, ReleaseRetainedLayer, _renderThread.Post, PrepareCommit, () => _readiness.RenderGeneration, frameOpportunity, attemptActive);
 					_renderer.BackendChanged += (_, _) => OnBackendSelected();
 					OnBackendSelected();
 					initialized.TrySetResult();
@@ -291,23 +291,32 @@ internal sealed class WaylandXamlRootHost : IXamlRootHost, IDisposable
 		}
 	}
 
-	// Returns false to keep the previous buffer while the content still has the size of an older
-	// configure or scale, so a frame rendered for stale geometry is never presented.
-	private bool Draw(SKSurface target, GRContext? gpuContext)
+	// Check before preparing a native buffer and again before drawing it. The UI can publish
+	// a newer generation while the backend is preparing the buffer.
+	private bool CanDraw()
 	{
 		_readiness.BeginFrame();
-		if (!_readiness.IsGenerationCurrent())
+		if (_readiness.IsGenerationCurrent())
 		{
-			// The UI is still laying out a newer configure; replaying its last picture would be wasted,
-			// but Uno schedules its next UI frame from this request, so that frame must still be released.
-			if (RootElement?.Visual.CompositionTarget is CompositionTarget skippedTarget)
-			{
-				skippedTarget.OnNativePlatformFrameSkipped();
-			}
-			if (WaylandDiagnostics.IsEnabled)
-			{
-				WaylandDiagnostics.Trace(FormattableString.Invariant($"window{_id}: skip stale generation {_readiness.RenderGeneration} before drawing"));
-			}
+			return true;
+		}
+
+		// Uno schedules its next UI frame from the native request, even when no buffer is drawn.
+		if (RootElement?.Visual.CompositionTarget is CompositionTarget skippedTarget)
+		{
+			skippedTarget.OnNativePlatformFrameSkipped();
+		}
+		if (WaylandDiagnostics.IsEnabled)
+		{
+			WaylandDiagnostics.Trace(FormattableString.Invariant($"window{_id}: skip stale generation {_readiness.RenderGeneration} before drawing"));
+		}
+		return false;
+	}
+
+	private bool Draw(SKSurface target, GRContext? gpuContext)
+	{
+		if (!CanDraw())
+		{
 			return false;
 		}
 		RenderContent(gpuContext);
