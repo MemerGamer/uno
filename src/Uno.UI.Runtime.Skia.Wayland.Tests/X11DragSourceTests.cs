@@ -405,6 +405,19 @@ public sealed class X11DragSourceTests
 	}
 
 	[TestMethod]
+	[DataRow(DataPackageOperation.Copy)]
+	[DataRow(DataPackageOperation.Move)]
+	[DataRow(DataPackageOperation.None)]
+	public void IncomingDropExposesTheRequestSeparatelyFromAllowedActions(DataPackageOperation requested)
+	{
+		var sourceActions = DataPackageOperation.Copy | DataPackageOperation.Move;
+		var (data, allowed) = X11DragActions.CreateTargetData(CreatePackage(), sourceActions, requested);
+
+		Assert.AreEqual(requested, data.RequestedOperation);
+		Assert.AreEqual(sourceActions, allowed);
+	}
+
+	[TestMethod]
 	public void IncomingStatusReportsTheRequestedActionOrCopy()
 	{
 		var both = DataPackageOperation.Copy | DataPackageOperation.Move;
