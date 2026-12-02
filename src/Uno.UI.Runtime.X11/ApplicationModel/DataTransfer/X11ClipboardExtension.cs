@@ -50,7 +50,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Web;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 using Uno.ApplicationModel.DataTransfer;
@@ -620,7 +619,7 @@ internal class X11ClipboardExtension : IClipboardExtension
 			return dataPackage.GetView();
 		}
 
-		FillDataPackage(_x11Window, clipboard, dataPackage, formats);
+		FillDataPackage(_x11Window, new X11SelectionSource(clipboard), dataPackage, formats);
 
 		return dataPackage.GetView();
 	}
@@ -631,7 +630,7 @@ internal class X11ClipboardExtension : IClipboardExtension
 	/// </summary>
 	/// <param name="x11Window">Only used to name the format atoms.</param>
 	/// <param name="eager">Read text and file lists now. Otherwise every format is read on first use, off the UI thread.</param>
-	public static void FillDataPackage(X11Window x11Window, IntPtr selectionAtom, DataPackage dataPackage, IntPtr[] formatAtoms, bool eager = true)
+	public static void FillDataPackage(X11Window x11Window, X11SelectionSource selection, DataPackage dataPackage, IntPtr[] formatAtoms, bool eager = true)
 	{
 		List<(string name, IntPtr atom)> formats;
 		using (X11Helper.XLock(x11Window.Display))
@@ -646,7 +645,7 @@ internal class X11ClipboardExtension : IClipboardExtension
 		// So on X11, we only support image/png and image/jpeg for images.
 		foreach (var format in formats)
 		{
-			dataPackage.SetDataProvider(format.name, async ct => await Task.Run(() => ReadBytes(selectionAtom, format.atom, X11SelectionReader.DataTimeout, ct), ct));
+			dataPackage.SetDataProvider(format.name, async ct => await Task.Run(() => selection.Read(format.atom, X11SelectionReader.DataTimeout, ct), ct));
 		}
 
 		var text = formats.FirstOrDefault(f => TextFormats.ContainsKey(f.name));
@@ -656,38 +655,35 @@ internal class X11ClipboardExtension : IClipboardExtension
 		{
 			if (text.atom != IntPtr.Zero)
 			{
-				dataPackage.SetDataProvider(StandardDataFormats.Text, async ct => await Task.Run(() => ReadText(selectionAtom, text, X11SelectionReader.DataTimeout, ct), ct));
+				dataPackage.SetDataProvider(StandardDataFormats.Text, async ct => await Task.Run(() => ReadText(selection, text, X11SelectionReader.DataTimeout, ct), ct));
 			}
 			if (uris.atom != IntPtr.Zero)
 			{
-				dataPackage.SetDataProvider(StandardDataFormats.StorageItems, async ct => await Task.Run(() => ReadStorageItems(selectionAtom, uris.atom, X11SelectionReader.DataTimeout, ct), ct));
+				dataPackage.SetDataProvider(StandardDataFormats.StorageItems, async ct => await Task.Run(() => ReadStorageItems(selection, uris.atom, X11SelectionReader.DataTimeout, ct), ct));
 			}
 			return;
 		}
 
 		// Clipboard reads run on the UI thread: a silent owner must not freeze the app for long.
-		if (text.atom != IntPtr.Zero && ReadText(selectionAtom, text, EagerReadTimeout, CancellationToken.None) is { } value)
+		if (text.atom != IntPtr.Zero && ReadText(selection, text, EagerReadTimeout, CancellationToken.None) is { } value)
 		{
 			dataPackage.SetText(value);
 		}
 
 		if (uris.atom != IntPtr.Zero)
 		{
-			dataPackage.SetStorageItems(ReadStorageItems(selectionAtom, uris.atom, EagerReadTimeout, CancellationToken.None));
+			dataPackage.SetStorageItems(ReadStorageItems(selection, uris.atom, EagerReadTimeout, CancellationToken.None));
 		}
 	}
 
-	private static byte[] ReadBytes(IntPtr selection, IntPtr format, TimeSpan timeout, CancellationToken ct)
-		=> X11SelectionReader.Instance?.Read(selection, format, timeout, ct)?.Bytes;
-
-	private static string ReadText(IntPtr selection, (string name, IntPtr atom) format, TimeSpan timeout, CancellationToken ct)
-		=> TextFormats.TryGetValue(format.name, out var encoding) && ReadBytes(selection, format.atom, timeout, ct) is { } bytes
+	private static string ReadText(X11SelectionSource selection, (string name, IntPtr atom) format, TimeSpan timeout, CancellationToken ct)
+		=> TextFormats.TryGetValue(format.name, out var encoding) && selection.Read(format.atom, timeout, ct) is { } bytes
 			? encoding.GetString(bytes)
 			: null;
 
-	private static List<IStorageItem> ReadStorageItems(IntPtr selection, IntPtr format, TimeSpan timeout, CancellationToken ct)
+	private static List<IStorageItem> ReadStorageItems(X11SelectionSource selection, IntPtr format, TimeSpan timeout, CancellationToken ct)
 		// Actually, Encoding.ASCII should be enough, but using UTF8 (which is an ASCII superset) is safer.
-		=> ReadBytes(selection, format, timeout, ct) is { } bytes
+		=> selection.Read(format, timeout, ct) is { } bytes
 			? ProcessUriList(Encoding.UTF8.GetString(bytes)).ToList()
 			: new List<IStorageItem>();
 
@@ -740,42 +736,11 @@ internal class X11ClipboardExtension : IClipboardExtension
 		}
 	}
 
-	// https://phpspot.net/php/man/gtk/tutorials.filednd.urilist.html
+	// RFC 2483 text/uri-list; see X11FileUris for what counts as a local file.
 	private static IEnumerable<IStorageItem> ProcessUriList(string text)
 	{
-		if (_logger.IsEnabled(LogLevel.Trace))
+		foreach (var file in X11FileUris.ParseUriList(text))
 		{
-			_logger.Trace("Parsing uri-list started");
-		}
-		var files = text
-			.TrimEnd('\0') // PCmanFM seems to add a NUL byte at the end, which seems to be against the spec, but we deal with it anyway.
-			.Split("\r\n");
-		for (var index = 0; index < files.Length; index++)
-		{
-			var file = files[index];
-			file = HttpUtility.UrlDecode(file);
-			if (!file.StartsWith("file:", StringComparison.InvariantCulture))
-			{
-				continue;
-			}
-
-			if (file.StartsWith("file://localhost/", StringComparison.InvariantCulture))
-			{
-				file = file[("file://localhost/".Length - 1)..];
-			}
-			else if (file.StartsWith("file:///", StringComparison.InvariantCulture))
-			{
-				file = file[("file:///".Length - 1)..];
-			}
-			else if (file.StartsWith("file://", StringComparison.InvariantCulture))
-			{
-				file = file[("file://".Length - 1)..];
-			}
-			else if (file.StartsWith("file:/", StringComparison.InvariantCulture))
-			{
-				file = file[("file:/".Length - 1)..];
-			}
-
 			if (Directory.Exists(file))
 			{
 				if (_logger.IsEnabled(LogLevel.Trace))
