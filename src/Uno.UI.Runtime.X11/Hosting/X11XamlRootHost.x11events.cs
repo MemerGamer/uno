@@ -167,6 +167,13 @@ internal partial class X11XamlRootHost
 
 			foreach (var @event in GetEvents(x11Window.Display))
 			{
+				if (_randrTextEventBase >= 0 && ((int)@event.type == _randrTextEventBase || (int)@event.type == _randrTextEventBase + 1))
+				{
+					Volatile.Write(ref _textGeometryDirty, 1);
+					((IXamlRootHost)this).InvalidateRender();
+					continue;
+				}
+
 				_ = XLib.XQueryTree(x11Window.Display, x11Window.Window, out IntPtr root, out _, out var children, out _);
 				_ = XLib.XFree(children);
 				if (@event.AnyEvent.window == root)
@@ -216,6 +223,7 @@ internal partial class X11XamlRootHost
 							}
 							break;
 						case XEventName.ConfigureNotify:
+							Volatile.Write(ref _textGeometryDirty, 1);
 							RaiseConfigureCallback();
 							break;
 						case XEventName.FocusIn:
