@@ -638,15 +638,16 @@ internal sealed class WaylandWindowWrapper : NativeWindowWrapperBase, IWaylandDe
 			_outputInfo = current;
 			_connection.PostToUI(() => _displayInformation?.NotifyDpiChanged());
 		}
+		var outputs = new List<WaylandOutputInfo>(_enteredOutputs.Count);
+		foreach (var output in _enteredOutputs)
+		{
+			outputs.Add(output.Info);
+		}
+		_host?.PublishTextOutputs(outputs);
 		// Surfaces before v6 get no preferred_buffer_scale: derive it from the entered outputs instead.
 		if (_surface.Version < 6)
 		{
-			var infos = new List<WaylandOutputInfo>(_enteredOutputs.Count);
-			foreach (var output in _enteredOutputs)
-			{
-				infos.Add(output.Info);
-			}
-			var scale = WaylandOutput.GetIntegerScale(infos, _integerScale);
+			var scale = WaylandOutput.GetIntegerScale(outputs, _integerScale);
 			if (scale != _integerScale)
 			{
 				_integerScale = scale;

@@ -25,6 +25,7 @@ internal sealed class WaylandSoftwareGraphicsContext : IWaylandGraphicsContext
 	private readonly Action<Action> _postToOwner;
 	private readonly WaylandCommitGate _prepareCommit;
 	private readonly List<WaylandShmBuffer> _buffers = new();
+	private readonly Func<DisplaySubpixelOrder>? _getSubpixelOrder;
 	private SoftwareRenderTarget? _target;
 	private bool _contentsPreserved;
 	private bool _frameAcquired;
@@ -34,12 +35,13 @@ internal sealed class WaylandSoftwareGraphicsContext : IWaylandGraphicsContext
 	private bool _damageWhole = true;
 
 	// Buffer release events arrive on the dispatch thread and are posted to the owner thread.
-	public WaylandSoftwareGraphicsContext(WlSurface surface, WlShm shm, Action<Action> postToOwner, WaylandCommitGate prepareCommit)
+	public WaylandSoftwareGraphicsContext(WlSurface surface, WlShm shm, Action<Action> postToOwner, WaylandCommitGate prepareCommit, Func<DisplaySubpixelOrder>? getSubpixelOrder = null)
 	{
 		_surface = surface;
 		_shm = shm;
 		_postToOwner = postToOwner;
 		_prepareCommit = prepareCommit;
+		_getSubpixelOrder = getSubpixelOrder;
 	}
 
 	public event EventHandler? BufferAvailable;
@@ -61,6 +63,13 @@ internal sealed class WaylandSoftwareGraphicsContext : IWaylandGraphicsContext
 		{
 			_target?.Free();
 			_target = new SoftwareRenderTarget(width, height);
+			_damageWhole = true;
+		}
+		var order = _getSubpixelOrder?.Invoke() ?? DisplaySubpixelOrder.Unknown;
+		if (_target!.SubpixelOrder != order)
+		{
+			_target.SubpixelOrder = order;
+			_contentsPreserved = false;
 			_damageWhole = true;
 		}
 		_frameAcquired = true;
@@ -213,6 +222,7 @@ internal sealed class WaylandSoftwareGraphicsContext : IWaylandGraphicsContext
 
 		public nint Pixels { get; private set; }
 		public int RowBytes => Width * 4;
+		public DisplaySubpixelOrder SubpixelOrder { get; set; }
 		public int Width { get; }
 		public int Height { get; }
 		public GraphicsColorFormat ColorFormat => GraphicsColorFormat.Bgra8888;

@@ -11,6 +11,9 @@ internal sealed record WaylandOutputInfo(string Name, string Description, int Pi
 {
 	internal static readonly WaylandOutputInfo Unknown = new(string.Empty, string.Empty, 0, 0, 0, 0, 1);
 
+	internal int Subpixel { get; init; }
+	internal int Transform { get; init; } = -1;
+
 	internal double? DiagonalSizeInInches
 		=> PhysicalWidthMm > 0 && PhysicalHeightMm > 0
 			? Math.Sqrt((double)PhysicalWidthMm * PhysicalWidthMm + (double)PhysicalHeightMm * PhysicalHeightMm) / 25.4
@@ -31,6 +34,8 @@ internal sealed class WaylandOutput : IDisposable
 		Proxy = proxy;
 		proxy.Geometry += (_, e) => Update(_pending with
 		{
+			Subpixel = e.Subpixel,
+			Transform = e.Transform,
 			PhysicalWidthMm = e.PhysicalWidth,
 			PhysicalHeightMm = e.PhysicalHeight,
 			// wl_output v4 sends a stable connector name; older versions only identify the monitor model.

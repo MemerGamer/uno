@@ -1,6 +1,8 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
@@ -157,6 +159,23 @@ internal sealed class WaylandXamlRootHost : IXamlRootHost, IWaylandFrameGate, IW
 		}
 	}
 
+	private static readonly bool _lcdTextEnabled = Environment.GetEnvironmentVariable("UNO_SKIA_TEXT_LCD") == "on";
+	private IReadOnlyCollection<WaylandOutputInfo> _textOutputs = Array.Empty<WaylandOutputInfo>();
+
+	internal void PublishTextOutputs(IReadOnlyCollection<WaylandOutputInfo> outputs)
+	{
+		Volatile.Write(ref _textOutputs, outputs);
+		if (_lcdTextEnabled)
+		{
+			InvalidateRender();
+		}
+	}
+
+	private DisplaySubpixelOrder GetTextSubpixelOrder()
+		=> _lcdTextEnabled && BackgroundColor is { A: 255 } && _renderer is { } renderer
+			? WaylandTextGeometry.Resolve(Volatile.Read(ref _textOutputs), renderer.Scale.EffectiveScale)
+			: DisplaySubpixelOrder.Unknown;
+
 	public void InvalidateRender()
 	{
 		if (!_disposed)
@@ -220,7 +239,7 @@ internal sealed class WaylandXamlRootHost : IXamlRootHost, IWaylandFrameGate, IW
 				}
 
 			case GraphicsContextKind.Software:
-				return new WaylandSoftwareGraphicsContext(_surface, _connection.Shm, _renderThread.Post, PrepareCommit);
+				return new WaylandSoftwareGraphicsContext(_surface, _connection.Shm, _renderThread.Post, PrepareCommit, GetTextSubpixelOrder);
 
 			default:
 				return null;

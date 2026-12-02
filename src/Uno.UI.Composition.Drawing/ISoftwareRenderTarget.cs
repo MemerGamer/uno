@@ -14,4 +14,7 @@ public interface ISoftwareRenderTarget : IRenderTarget
 
 	/// <summary>Bytes per row (stride) of the framebuffer.</summary>
 	int RowBytes { get; }
+
+	/// <summary>Physical subpixel order if the host can present this framebuffer without resampling.</summary>
+	DisplaySubpixelOrder SubpixelOrder => DisplaySubpixelOrder.Unknown;
 }
