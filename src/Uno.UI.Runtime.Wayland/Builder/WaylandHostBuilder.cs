@@ -15,6 +15,7 @@ public sealed class WaylandHostBuilder : IPlatformHostBuilder
 
 	private readonly HashSet<GraphicsContextKind> _disabledKinds = new();
 	private bool _useSystemHarfBuzz;
+	private bool _useDesktopFontSettings;
 
 	internal WaylandHostBuilder()
 	{
@@ -68,11 +69,27 @@ public sealed class WaylandHostBuilder : IPlatformHostBuilder
 		return this;
 	}
 
+	/// <summary>
+	/// Renders text with the desktop's fontconfig antialiasing, hinting and subpixel settings. LCD (subpixel)
+	/// antialiasing is only used where the display server reports the panel's subpixel layout and the window is shown
+	/// without rotation, scaling or a transparent background; elsewhere text stays grayscale. Off by default.
+	/// </summary>
+	public WaylandHostBuilder UseDesktopFontSettings(bool value)
+	{
+		_useDesktopFontSettings = value;
+		return this;
+	}
+
 	bool IPlatformHostBuilder.IsSupported => WaylandApplicationHost.IsSupported();
 
 	UnoPlatformHost IPlatformHostBuilder.Create(Func<Microsoft.UI.Xaml.Application> appBuilder, Type appType)
 	{
 		GraphicsRegistry.DisabledContextKinds = _disabledKinds;
+		if (_useDesktopFontSettings)
+		{
+			// Before the application starts: fonts read the settings when they are created.
+			LinuxFontRenderingSettings.Enable();
+		}
 		return new WaylandApplicationHost(appBuilder, _useSystemHarfBuzz);
 	}
 }

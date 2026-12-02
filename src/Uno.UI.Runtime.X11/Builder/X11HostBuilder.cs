@@ -19,6 +19,7 @@ public partial class X11HostBuilder : IPlatformHostBuilder
 	private int _renderFrameRate = 60;
 	private bool _preloadMediaPlayer;
 	private bool _useSystemHarfBuzz;
+	private bool _useDesktopFontSettings;
 	private readonly HashSet<GraphicsContextKind> _disabledKinds = new();
 
 	internal X11HostBuilder()
@@ -90,6 +91,17 @@ public partial class X11HostBuilder : IPlatformHostBuilder
 		return this;
 	}
 
+	/// <summary>
+	/// Renders text with the desktop's fontconfig antialiasing, hinting and subpixel settings. LCD (subpixel)
+	/// antialiasing is only used where the display server reports the panel's subpixel layout and the window is shown
+	/// without rotation, scaling or a transparent background; elsewhere text stays grayscale. Off by default.
+	/// </summary>
+	public X11HostBuilder UseDesktopFontSettings(bool value)
+	{
+		_useDesktopFontSettings = value;
+		return this;
+	}
+
 	bool IPlatformHostBuilder.IsSupported
 		=> OperatingSystem.IsLinux() &&
 			Environment.GetEnvironmentVariable("DISPLAY") is { } displayString &&
@@ -99,6 +111,11 @@ public partial class X11HostBuilder : IPlatformHostBuilder
 	{
 		// The negotiation reads the excluded kinds; nothing host-side stores render policy any more.
 		GraphicsRegistry.DisabledContextKinds = _disabledKinds;
+		if (_useDesktopFontSettings)
+		{
+			// Before the application starts: fonts read the settings when they are created.
+			LinuxFontRenderingSettings.Enable();
+		}
 		return new X11ApplicationHost(appBuilder, _renderFrameRate, _preloadMediaPlayer, _useSystemHarfBuzz);
 	}
 }
