@@ -45,6 +45,18 @@ The host renders with OpenGL ES through EGL when it can create a context for the
 
 For more information, see [Rendering Backend Selection](xref:Uno.Skia.Desktop#rendering-backend-selection).
 
+### LCD text rendering
+
+Set `UNO_SKIA_TEXT_LCD=on` before starting the app to enable the experimental Linux Skia text settings. LCD antialiasing requires an opaque window background, an integer scale, and compatible output geometry. Wayland supports software and EGL rendering. The X11 host supports software, EGL, and GLX rendering when RandR confirms that the window is covered by an untransformed output with the configured subpixel order.
+
+| Variable | Values | Effect |
+|----------|--------|--------|
+| `UNO_SKIA_TEXT_RGBA` | `rgb`, `bgr`, `vrgb`, `vbgr`, `none` | Overrides the configured subpixel order. |
+| `UNO_SKIA_TEXT_HINTING` | `none`, `slight`, `normal`, `full` | Overrides the fontconfig hinting preference. |
+| `UNO_SKIA_TEXT_GAMMA` | `linear`, `skia` | Uses neutral glyph coverage by default. Choose `skia` for Skia’s standard coverage gamma. |
+
+The app reads fontconfig at startup if `libfontconfig.so.1` is available. If fontconfig supplies no subpixel preference, KDE’s user configuration or the GNOME Settings portal can supply one. Wayland output data takes precedence over the desktop fallback when the compositor reports a known order.
+
 ### Native dependencies
 
 The host loads the following libraries at runtime: `libwayland-client.so.0`, `libxkbcommon.so.0`, and, for OpenGL ES rendering, `libwayland-egl.so.1` and `libEGL.so.1`. On compositors without the cursor-shape protocol, cursors are loaded from the XCursor theme through `libwayland-cursor.so.0`; without it, the cursor does not change. Install these dependencies using your distribution's package manager. An EGL implementation (such as Mesa) is needed for accelerated rendering.
