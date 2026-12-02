@@ -1,8 +1,6 @@
 name: Wayland packages
 
 on:
-  push:
-    tags: ['uno-wayland-*']
   workflow_dispatch:
     inputs:
       ref:
@@ -63,7 +61,7 @@ jobs:
           test -f src/Uno.UI.Runtime.Skia.Wayland/Uno.UI.Runtime.Skia.Wayland.csproj
           test -f build/wayland/build-local-packages.sh
           # A port-line ref must never supply the LinuxFiles host packages.
-          git merge-base --is-ancestor HEAD refs/remotes/origin/wayland/host
+          git merge-base --is-ancestor refs/remotes/origin/wayland/host HEAD
           sha=$(git rev-parse HEAD)
           if git rev-parse --verify "refs/tags/$tag" >/dev/null 2>&1; then
             test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$sha"
@@ -133,64 +131,3 @@ jobs:
             ${{ runner.temp }}/wayland-feed/SHA256SUMS
           if-no-files-found: error
           retention-days: 30
-
-  release:
-    needs: [prepare, packages]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    defaults:
-      run:
-        working-directory: .
-    steps:
-      - name: Check out CI tooling from the workflow revision
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: ci-tools
-          sparse-checkout: build/wayland-ci
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: uno-wayland-${{ needs.prepare.outputs.version }}
-          path: release-assets
-      - name: Reverify and create a draft prerelease with these exact bytes
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
-        run: |
-          cp release-assets/SHA256SUMS "$RUNNER_TEMP/original-SHA256SUMS"
-          python3 ci-tools/build/wayland-ci/verify-packages.py release-assets "$PACKAGE_VERSION"
-          cmp "$RUNNER_TEMP/original-SHA256SUMS" release-assets/SHA256SUMS
-          # Recheck tag identity immediately before writing. Create it only on dispatch.
-          gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
-            > "$RUNNER_TEMP/release-refs.json"
-          if jq -e --arg tag "refs/tags/$TAG" 'any(.[]; .ref == $tag)' "$RUNNER_TEMP/release-refs.json" >/dev/null; then
-            ref_type=$(jq -r --arg tag "refs/tags/$TAG" '.[] | select(.ref == $tag) | .object.type' "$RUNNER_TEMP/release-refs.json")
-            ref_sha=$(jq -r --arg tag "refs/tags/$TAG" '.[] | select(.ref == $tag) | .object.sha' "$RUNNER_TEMP/release-refs.json")
-            while [[ "$ref_type" == tag ]]; do
-              gh api "repos/$GITHUB_REPOSITORY/git/tags/$ref_sha" > "$RUNNER_TEMP/peeled-tag.json"
-              ref_type=$(jq -r .object.type "$RUNNER_TEMP/peeled-tag.json")
-              ref_sha=$(jq -r .object.sha "$RUNNER_TEMP/peeled-tag.json")
-            done
-            test "$ref_type" = commit
-            test "$ref_sha" = "$SOURCE_SHA"
-          else
-            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
-              -f ref="refs/tags/$TAG" -f sha="$SOURCE_SHA"
-          fi
-          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          Desktop net10.0 Uno Wayland packages from source commit $SOURCE_SHA.
-
-          Review the eight SHA256SUMS entries and commit matching LinuxFiles pins before publishing this draft.
-          Publish these exact assets; never rebuild, replace assets, or reuse this version.
-          Uno's upstream licenses and contributor attribution are preserved in the packages.
-          EOF
-          gh release create "$TAG" release-assets/*.nupkg release-assets/SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
-            --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
-          echo "Draft release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
-          echo 'Commit reviewed LinuxFiles pins, then publish this draft without rebuilding.' >> "$GITHUB_STEP_SUMMARY"
