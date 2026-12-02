@@ -21,8 +21,11 @@ internal sealed class X11OpenGLGraphicsContext : ISwapChain, IGLDeviceContext, I
 	// frame yet or the bounds are empty, and swapping then shows an uninitialised back buffer.
 	private bool _frameAcquired;
 
-	public X11OpenGLGraphicsContext(X11Window x11Window)
+	private readonly Func<DisplaySubpixelOrder> _getSubpixelOrder;
+
+	public X11OpenGLGraphicsContext(X11Window x11Window, Func<DisplaySubpixelOrder> getSubpixelOrder)
 	{
+		_getSubpixelOrder = getSubpixelOrder;
 		if (x11Window.glXInfo is null)
 		{
 			throw new NotSupportedException("The window has no GLX context; the OpenGL graphics context cannot be created.");
@@ -56,6 +59,12 @@ internal sealed class X11OpenGLGraphicsContext : ISwapChain, IGLDeviceContext, I
 			// Single-sampled: Skia's coverage AA does not need the window's multisampling, and a multisampled
 			// attachment would need resolving before the blit.
 			_target = new X11GLRenderTarget(width, height, retained ? 0 : glXInfo.sampleCount, retained ? _retained.StencilBits : glXInfo.stencilBits, id);
+		}
+		var order = _getSubpixelOrder();
+		if (_target.SubpixelOrder != order)
+		{
+			_target.SubpixelOrder = order;
+			_contentsPreserved = false;
 		}
 		_frameAcquired = true;
 		return _target;
@@ -98,8 +107,9 @@ internal sealed class X11OpenGLGraphicsContext : ISwapChain, IGLDeviceContext, I
 		GlxInterface.glXMakeCurrent(_x11Window.Display, X11Helper.None, IntPtr.Zero);
 	}
 
-	private sealed class X11GLRenderTarget(int width, int height, int sampleCount, int stencilBits, uint framebufferId) : IGLRenderTarget
+	private sealed class X11GLRenderTarget(int width, int height, int sampleCount, int stencilBits, uint framebufferId) : IGLRenderTarget, ISubpixelRenderTarget
 	{
+		public DisplaySubpixelOrder SubpixelOrder { get; set; }
 		public uint FramebufferId => framebufferId;
 		public int SampleCount => sampleCount;
 		public int StencilBits => stencilBits;

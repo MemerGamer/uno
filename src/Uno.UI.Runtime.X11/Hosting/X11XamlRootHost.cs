@@ -417,6 +417,27 @@ internal partial class X11XamlRootHost : IXamlRootHost, IAccessibilityOwner
 		}
 	}
 
+	private int _randrTextEventBase = -1;
+	private int _textGeometryDirty = 1;
+	private DisplaySubpixelOrder _textGeometry;
+
+	private DisplaySubpixelOrder GetTextSubpixelOrder()
+	{
+		var scale = _wrapper.RasterizationScale;
+		if (_randrTextEventBase < 0 || !double.IsFinite(scale) || scale < 1 || scale != Math.Truncate(scale)
+			|| ((IXamlRootHost)this).BackgroundColor is not { A: 255 })
+		{
+			return DisplaySubpixelOrder.Unknown;
+		}
+
+		// RandR is queried again only after a RandR or ConfigureNotify event marks the geometry dirty.
+		if (Interlocked.Exchange(ref _textGeometryDirty, 0) != 0)
+		{
+			_textGeometry = X11TextPixelGeometry.Read(TopX11Window);
+		}
+		return LinuxTextGeometry.Apply(_textGeometry, LinuxFontRenderingSettings.Current);
+	}
+
 	private void Initialize()
 	{
 		using var _mutexDisposable = Disposable.Create(() =>
@@ -440,6 +461,11 @@ internal partial class X11XamlRootHost : IXamlRootHost, IAccessibilityOwner
 				this.Log().Error("XLIB ERROR: Cannot connect to X server");
 			}
 			throw new InvalidOperationException("XLIB ERROR: Cannot connect to X server");
+		}
+
+		if (LinuxFontRenderingSettings.Enabled)
+		{
+			_randrTextEventBase = X11TextPixelGeometry.SelectChanges(display, XLib.XDefaultRootWindow(display));
 		}
 
 		// Without this, the server reports auto-repeat as a KeyRelease/KeyPress pair, so a held key looks
@@ -537,7 +563,7 @@ internal partial class X11XamlRootHost : IXamlRootHost, IAccessibilityOwner
 						return null;
 					}
 					_x11TopWindow = glxWindow;
-					return new X11OpenGLGraphicsContext(glxWindow);
+					return new X11OpenGLGraphicsContext(glxWindow, GetTextSubpixelOrder);
 				}
 				catch (Exception e)
 				{
@@ -551,7 +577,7 @@ internal partial class X11XamlRootHost : IXamlRootHost, IAccessibilityOwner
 				{
 					_x11TopWindow = CreateSoftwareRenderWindow(topWindowDisplay, screen, size, RootX11Window.Window);
 					_ = XLib.XSync(display, false);
-					return new X11EGLGraphicsContext(TopX11Window);
+					return new X11EGLGraphicsContext(TopX11Window, GetTextSubpixelOrder);
 				}
 				catch (Exception e)
 				{
@@ -593,7 +619,7 @@ internal partial class X11XamlRootHost : IXamlRootHost, IAccessibilityOwner
 
 			case GraphicsContextKind.Software:
 				_x11TopWindow = CreateSoftwareRenderWindow(topWindowDisplay, screen, size, RootX11Window.Window);
-				return new X11SoftwareGraphicsContext(TopX11Window);
+				return new X11SoftwareGraphicsContext(TopX11Window, GetTextSubpixelOrder);
 
 			default:
 				return null;

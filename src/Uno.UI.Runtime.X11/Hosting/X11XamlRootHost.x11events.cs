@@ -167,6 +167,21 @@ internal partial class X11XamlRootHost
 
 			foreach (var @event in GetEvents(x11Window.Display))
 			{
+				if (_randrTextEventBase >= 0 && ((int)@event.type == _randrTextEventBase || (int)@event.type == _randrTextEventBase + 1))
+				{
+					if ((int)@event.type == _randrTextEventBase)
+					{
+						var screenChange = @event;
+						using (X11Helper.XLock(x11Window.Display))
+						{
+							_ = X11TextPixelGeometry.UpdateConfiguration(ref screenChange);
+						}
+					}
+					Volatile.Write(ref _textGeometryDirty, 1);
+					((IXamlRootHost)this).InvalidateRender();
+					continue;
+				}
+
 				_ = XLib.XQueryTree(x11Window.Display, x11Window.Window, out IntPtr root, out _, out var children, out _);
 				_ = XLib.XFree(children);
 				if (@event.AnyEvent.window == root)
@@ -216,6 +231,13 @@ internal partial class X11XamlRootHost
 							}
 							break;
 						case XEventName.ConfigureNotify:
+							if (_randrTextEventBase >= 0)
+							{
+								// The window may now sit on another output. RandR is read again on the next frame
+								// only, so a drag or resize costs one read per frame, not one per event.
+								Volatile.Write(ref _textGeometryDirty, 1);
+								((IXamlRootHost)this).InvalidateRender();
+							}
 							RaiseConfigureCallback();
 							break;
 						case XEventName.FocusIn:
