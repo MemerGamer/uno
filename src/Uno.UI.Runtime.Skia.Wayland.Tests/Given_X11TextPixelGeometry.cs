@@ -11,12 +11,14 @@ namespace Uno.WinUI.Runtime.Skia.Wayland.Tests;
 public sealed class Given_X11TextPixelGeometry
 {
 	[TestMethod]
+	// Raw X Render SubPixel values as XRRGetOutputInfo reports them: Unknown, HorizontalRGB, HorizontalBGR,
+	// VerticalRGB, VerticalBGR, None.
 	[DataRow(0, SKPixelGeometry.Unknown)]
-	[DataRow(1, SKPixelGeometry.Unknown)]
-	[DataRow(2, SKPixelGeometry.RgbHorizontal)]
-	[DataRow(3, SKPixelGeometry.BgrHorizontal)]
-	[DataRow(4, SKPixelGeometry.RgbVertical)]
-	[DataRow(5, SKPixelGeometry.BgrVertical)]
+	[DataRow(1, SKPixelGeometry.RgbHorizontal)]
+	[DataRow(2, SKPixelGeometry.BgrHorizontal)]
+	[DataRow(3, SKPixelGeometry.RgbVertical)]
+	[DataRow(4, SKPixelGeometry.BgrVertical)]
+	[DataRow(5, SKPixelGeometry.Unknown)]
 	[DataRow(6, SKPixelGeometry.Unknown)]
 	public void When_RandRSubpixelOrderIsMapped(int order, SKPixelGeometry expected)
 		=> Assert.AreEqual(expected, X11TextPixelGeometryPolicy.FromSubpixelOrder((ushort)order));
