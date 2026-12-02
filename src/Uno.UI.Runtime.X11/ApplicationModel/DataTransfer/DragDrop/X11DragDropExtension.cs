@@ -185,11 +185,7 @@ internal class X11DragDropExtension : IDragDropExtension
 			// Note how we synchronously retrieve and cache the data, unlike copying/pasting from CLIPBOARD, which asynchronously gets the data only when used.
 			var package = new DataPackage();
 			var formats = _currentSession.Value.AvailableFormats;
-			X11ClipboardExtension.FillDataPackage(_host.RootX11Window, X11Helper.GetAtom(display, X11Helper.XdndSelection), package, formats);
-			if (formats.FirstOrDefault(f => X11ClipboardExtension.TextFormats.ContainsKey(XLib.GetAtomName(display, f))) is var f2 && f2 != IntPtr.Zero)
-			{
-				package.SetText(X11ClipboardExtension.WaitForText(_host.RootX11Window, f2, XdndSelection));
-			}
+			X11ClipboardExtension.FillDataPackage(_host.RootX11Window, XdndSelection, package, formats);
 
 			// TODO: other operations
 			var operations = DataPackageOperation.Copy;

@@ -66,7 +66,7 @@ internal class X11ClipboardExtension : IClipboardExtension
 {
 	private static readonly Logger _logger = typeof(X11ClipboardExtension).Log();
 
-	private const uint IncrMaxDelayMS = 500;
+	private static readonly TimeSpan EagerReadTimeout = TimeSpan.FromSeconds(3);
 	private readonly ImmutableList<IntPtr> _supportedAtoms;
 
 	public static readonly ImmutableDictionary<string, Encoding> TextFormats = new Dictionary<string, Encoding>
@@ -613,382 +613,83 @@ internal class X11ClipboardExtension : IClipboardExtension
 		}
 
 		var dataPackage = new DataPackage();
-
-		if (!HasOwner(_x11Window, X11Helper.GetAtom(_x11Window.Display, X11Helper.CLIPBOARD)))
+		var clipboard = X11Helper.GetAtom(_x11Window.Display, X11Helper.CLIPBOARD);
+		var formats = X11SelectionReader.Instance?.ReadTargets(clipboard) ?? Array.Empty<IntPtr>();
+		if (formats.Length == 0)
 		{
 			return dataPackage.GetView();
 		}
 
-		var formats = WaitForFormats(_x11Window, X11Helper.GetAtom(_x11Window.Display, X11Helper.CLIPBOARD)) ?? Array.Empty<IntPtr>();
-		if (formats is null || formats.Length == 0)
-		{
-			return dataPackage.GetView();
-		}
-
-		FillDataPackage(_x11Window, X11Helper.GetAtom(_x11Window.Display, X11Helper.CLIPBOARD), dataPackage, formats);
+		FillDataPackage(_x11Window, clipboard, dataPackage, formats);
 
 		return dataPackage.GetView();
 	}
 
-	public static void FillDataPackage(X11Window x11Window, IntPtr selectionAtom, DataPackage dataPackage, IntPtr[] formatAtoms)
+	/// <summary>
+	/// Adds the formats of an X selection to a package. Reads go through <see cref="X11SelectionReader"/>, on a connection
+	/// of their own, so they never take events from <paramref name="x11Window"/>'s queue.
+	/// </summary>
+	/// <param name="x11Window">Only used to name the format atoms.</param>
+	/// <param name="eager">Read text and file lists now. Otherwise every format is read on first use, off the UI thread.</param>
+	public static void FillDataPackage(X11Window x11Window, IntPtr selectionAtom, DataPackage dataPackage, IntPtr[] formatAtoms, bool eager = true)
 	{
-		using var _ = X11Helper.XLock(x11Window.Display);
+		List<(string name, IntPtr atom)> formats;
+		using (X11Helper.XLock(x11Window.Display))
+		{
+			formats = formatAtoms
+				.Where(a => a != IntPtr.Zero)
+				.Select(a => (name: XLib.GetAtomName(x11Window.Display, a), atom: a))
+				.ToList();
+		}
 
-		var formats = formatAtoms
-			.Select(a => (name: XLib.GetAtomName(x11Window.Display, a), atom: a))
-			.ToList();
 		// Bmp will fail on Linux since skia isn't compiled with a Bmp codec by default. https://github.com/mono/SkiaSharp/issues/320#issuecomment-310805723
 		// So on X11, we only support image/png and image/jpeg for images.
 		foreach (var format in formats)
 		{
-			dataPackage.SetDataProvider(format.name, async ct => await Task.Run(() => WaitForBytes(x11Window, format.atom, selectionAtom), ct));
-			// For easier deadlock debugging, replace Task.Run with
-			// return await Task.Factory.StartNew(() =>
-			// {
-			//    Thread.CurrentThread.Name = $"XSEL {DateTime.Now}";
-			//    return <your method>();
-			// }, TaskCreationOptions.LongRunning);
+			dataPackage.SetDataProvider(format.name, async ct => await Task.Run(() => ReadBytes(selectionAtom, format.atom, X11SelectionReader.DataTimeout, ct), ct));
 		}
 
-		if (formats.FirstOrDefault(f => TextFormats.ContainsKey(f.name)) is var f2 && f2.atom != IntPtr.Zero)
+		var text = formats.FirstOrDefault(f => TextFormats.ContainsKey(f.name));
+		var uris = formats.FirstOrDefault(f => f.name == "text/uri-list");
+
+		if (!eager)
 		{
-			dataPackage.SetText(WaitForText(x11Window, f2.atom, selectionAtom));
+			if (text.atom != IntPtr.Zero)
+			{
+				dataPackage.SetDataProvider(StandardDataFormats.Text, async ct => await Task.Run(() => ReadText(selectionAtom, text, X11SelectionReader.DataTimeout, ct), ct));
+			}
+			if (uris.atom != IntPtr.Zero)
+			{
+				dataPackage.SetDataProvider(StandardDataFormats.StorageItems, async ct => await Task.Run(() => ReadStorageItems(selectionAtom, uris.atom, X11SelectionReader.DataTimeout, ct), ct));
+			}
+			return;
 		}
 
-		if (formats.FirstOrDefault(f => f.name == "text/uri-list") is var f3 && f3.atom != IntPtr.Zero)
+		// Clipboard reads run on the UI thread: a silent owner must not freeze the app for long.
+		if (text.atom != IntPtr.Zero && ReadText(selectionAtom, text, EagerReadTimeout, CancellationToken.None) is { } value)
 		{
-			// Actually, Encoding.ASCII should be enough, but using UTF8 (which is an ASCII superset) is safer.
-			dataPackage.SetStorageItems(ProcessUriList(Encoding.UTF8.GetString(WaitForBytes(x11Window, f3.atom, selectionAtom))));
+			dataPackage.SetText(value);
+		}
+
+		if (uris.atom != IntPtr.Zero)
+		{
+			dataPackage.SetStorageItems(ReadStorageItems(selectionAtom, uris.atom, EagerReadTimeout, CancellationToken.None));
 		}
 	}
 
-	/// <summary>checks if a clipboard owner exists (i.e. there is a clipboard)</summary>
-	private static bool HasOwner(X11Window x11Window, IntPtr selection)
-	{
-		using var _ = X11Helper.XLock(x11Window.Display);
-		return XLib.XGetSelectionOwner(x11Window.Display, selection) != IntPtr.Zero;
-	}
+	private static byte[] ReadBytes(IntPtr selection, IntPtr format, TimeSpan timeout, CancellationToken ct)
+		=> X11SelectionReader.Instance?.Read(selection, format, timeout, ct)?.Bytes;
 
-	public static IntPtr[] WaitForFormats(X11Window x11Window, IntPtr selection)
-	{
-		using var lockDiposable = X11Helper.XLock(x11Window.Display);
+	private static string ReadText(IntPtr selection, (string name, IntPtr atom) format, TimeSpan timeout, CancellationToken ct)
+		=> TextFormats.TryGetValue(format.name, out var encoding) && ReadBytes(selection, format.atom, timeout, ct) is { } bytes
+			? encoding.GetString(bytes)
+			: null;
 
-		if (!HasOwner(x11Window, selection))
-		{
-			if (_logger.IsEnabled(LogLevel.Error))
-			{
-				_logger.Error($"{nameof(WaitForFormats)}: Found the X11 selection {XLib.GetAtomName(x11Window.Display, selection)} to be owner-less.");
-			}
-
-			return null;
-		}
-
-		var targetsAtom = X11Helper.GetAtom(x11Window.Display, X11Helper.TARGETS);
-		_ = XLib.XConvertSelection(
-			x11Window.Display,
-			selection,
-			targetsAtom,
-			targetsAtom,
-			x11Window.Window,
-			X11Helper.CurrentTime);
-
-		// We don't need an event mask here as Selection events aren't maskable.
-		// Use a timeout to avoid blocking forever if the selection owner doesn't respond.
-		var deadline = System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency * 2; // 2 seconds
-		XEvent event_ = default;
-		bool gotSelection = false;
-
-		while (System.Diagnostics.Stopwatch.GetTimestamp() < deadline)
-		{
-			if (X11Helper.XPending(x11Window.Display) > 0)
-			{
-				_ = XLib.XNextEvent(x11Window.Display, out event_);
-				if (event_.type == XEventName.SelectionNotify)
-				{
-					gotSelection = true;
-					break;
-				}
-
-				if (_logger.IsEnabled(LogLevel.Debug))
-				{
-					_logger.Debug($"{nameof(WaitForFormats)}: Unexpected X {event_.type} event while waiting for clipboard formats.");
-				}
-			}
-			else
-			{
-				Thread.Sleep(10);
-			}
-		}
-
-		if (!gotSelection)
-		{
-			if (_logger.IsEnabled(LogLevel.Warning))
-			{
-				_logger.Warn($"{nameof(WaitForFormats)}: Timed out waiting for SelectionNotify from clipboard owner.");
-			}
-
-			return null;
-		}
-
-		var sel = event_.SelectionEvent;
-		if (sel.property != targetsAtom)
-		{
-			if (_logger.IsEnabled(LogLevel.Error))
-			{
-				_logger.Error($"{nameof(WaitForFormats)}: Expected property {XLib.GetAtomName(x11Window.Display, targetsAtom)}, instead found {XLib.GetAtomName(x11Window.Display, sel.property)}");
-			}
-
-			return null;
-		}
-
-		if (sel.selection != selection)
-		{
-			if (_logger.IsEnabled(LogLevel.Error))
-			{
-				_logger.Error($"{nameof(WaitForFormats)}: Expected SelectionEvent.selection to be {XLib.GetAtomName(x11Window.Display, selection)}, instead found {XLib.GetAtomName(x11Window.Display, event_.SelectionEvent.selection)}");
-			}
-		}
-
-		if (_logger.IsEnabled(LogLevel.Trace))
-		{
-			_logger.Trace($"{nameof(WaitForFormats)}: XSELELECTION EVENT: {event_.type} {event_.SelectionEvent}");
-		}
-
-		_ = XLib.XGetWindowProperty(
-			x11Window.Display,
-			x11Window.Window,
-			sel.property,
-			IntPtr.Zero,
-			X11Helper.LONG_LENGTH,
-			true,
-			X11Helper.AnyPropertyType,
-			out var _,
-			out var actualFormat,
-			out var nitems,
-			out var _,
-			out var prop);
-		using var propDisposable = new DisposableStruct<IntPtr>(static p => { _ = XLib.XFree(p); }, prop);
-
-		if (nitems == IntPtr.Zero)
-		{
-			return null;
-		}
-
-		if (actualFormat != 32)
-		{
-			if (_logger.IsEnabled(LogLevel.Error))
-			{
-				_logger.Error($"{nameof(WaitForFormats)}: Expected actual_format to be 32 (IntPtr), INSTEAD FOUND {actualFormat}");
-			}
-
-			return null;
-		}
-
-		var formats = new IntPtr[nitems.ToInt32()];
-		Marshal.Copy(prop, formats, 0, formats.Length);
-		return formats;
-	}
-
-	private static byte[] WaitForBytes(X11Window x11Window, IntPtr format, IntPtr selection, CancellationToken ct = default)
-	{
-		using var xLock = X11Helper.XLock(x11Window.Display);
-
-		if (!HasOwner(x11Window, selection))
-		{
-			if (_logger.IsEnabled(LogLevel.Error))
-			{
-				_logger.Error($"{nameof(WaitForBytes)}: Found the X11 clipboard to be owner-less.");
-			}
-
-			return null;
-		}
-
-		_ = XLib.XConvertSelection(x11Window.Display, selection, format, format,
-			x11Window.Window, X11Helper.CurrentTime);
-
-		// Wait for SelectionNotify with a timeout to avoid blocking forever
-		// if the selection owner doesn't respond (e.g. headless/minimal WM).
-		var deadline = System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency * 2;
-		XEvent event_ = default;
-		bool gotSelection = false;
-
-		while (System.Diagnostics.Stopwatch.GetTimestamp() < deadline)
-		{
-			if (X11Helper.XPending(x11Window.Display) > 0)
-			{
-				_ = XLib.XNextEvent(x11Window.Display, out event_);
-				if (event_.type == XEventName.SelectionNotify)
-				{
-					gotSelection = true;
-					break;
-				}
-			}
-			else
-			{
-				Thread.Sleep(10);
-			}
-		}
-
-		if (!gotSelection)
-		{
-			return null;
-		}
-
-		var sel = event_.SelectionEvent;
-		if (sel.property != format)
-		{
-			if (_logger.IsEnabled(LogLevel.Error))
-			{
-				_logger.Error($"{nameof(WaitForBytes)}: Expected property {XLib.GetAtomName(x11Window.Display, format)}, instead found {XLib.GetAtomName(x11Window.Display, sel.property)}");
-			}
-
-			return null;
-		}
-
-		if (sel.selection != selection)
-		{
-			if (_logger.IsEnabled(LogLevel.Error))
-			{
-				_logger.Error($"{nameof(WaitForBytes)}: Expected SelectionEvent.selection to be {XLib.GetAtomName(x11Window.Display, selection)}, INSTEAD FOUND {XLib.GetAtomName(x11Window.Display, event_.SelectionEvent.selection)}");
-			}
-		}
-
-		if (_logger.IsEnabled(LogLevel.Trace))
-		{
-			_logger.Trace($"{nameof(WaitForBytes)}: XSELELECTION EVENT: {event_.type} {event_.SelectionEvent}");
-		}
-
-		_ = XLib.XGetWindowProperty(
-			x11Window.Display,
-			x11Window.Window,
-			sel.property,
-			IntPtr.Zero,
-			X11Helper.LONG_LENGTH,
-			true,
-			X11Helper.AnyPropertyType,
-			out var actualTypeAtom,
-			out var actualFormat,
-			out var nitems,
-			out var bytes_after,
-			out var prop);
-		var readonlyProp = prop;
-		using var propDisposable = new DisposableStruct<IntPtr>(static rop => { _ = XLib.XFree(rop); }, readonlyProp);
-
-		var incrAtom = X11Helper.GetAtom(x11Window.Display, X11Helper.INCR);
-		if (actualTypeAtom == incrAtom)
-		{
-			// INCR state as of 28/12/2023: xsel implements INCR with an MIT License
-			// xclip implements INCR with nice comments but is GPL2. Avalonia doesn't implement it.
-
-			// This is particularly important for copying and pasting images.
-			// We follow https://tronche.com/gui/x/icccm/sec-2.html#s-2.7.2 and xsel
-
-			// prop contains a lower bound on the number of bytes, maybe we should use that to set the initial capacity somehow?
-			var stream = new MemoryStream();
-
-			_ = XLib.XDeleteProperty(x11Window.Display, x11Window.Window, sel.property);
-			_ = XLib.XFlush(x11Window.Display); // just a precaution
-
-			XWindowAttributes attributes = default;
-			_ = XLib.XGetWindowAttributes(x11Window.Display, x11Window.Window, ref attributes);
-
-			using var maskDisposable = new DisposableStruct<X11Window, XWindowAttributes>(static (window, attrs) =>
-			{
-				_ = XLib.XSelectInput(window.Display, window.Window, attrs.your_event_mask);
-			}, x11Window, attributes);
-			_ = XLib.XSelectInput(x11Window.Display, x11Window.Window, (IntPtr)EventMask.PropertyChangeMask);
-
-			while (true)
-			{
-				var start = Stopwatch.GetTimestamp();
-				SpinWait.SpinUntil(() =>
-				{
-					return XLib.XPending(x11Window.Display) > 0 || Stopwatch.GetElapsedTime(start).Milliseconds > IncrMaxDelayMS;
-				});
-				if (ct.IsCancellationRequested || Stopwatch.GetElapsedTime(start).Milliseconds > IncrMaxDelayMS)
-				{
-					return null;
-				}
-
-				_ = XLib.XNextEvent(x11Window.Display, out event_);
-
-				if (event_.type != XEventName.PropertyNotify || event_.PropertyEvent.state != X11Helper.PropertyNewValue)
-				{
-					continue;
-				}
-
-				_ = XLib.XGetWindowProperty(
-					x11Window.Display,
-					x11Window.Window,
-					sel.property,
-					IntPtr.Zero,
-					X11Helper.LONG_LENGTH,
-					true,
-					X11Helper.AnyPropertyType,
-					out actualTypeAtom,
-					out actualFormat,
-					out nitems,
-					out bytes_after,
-					out prop);
-				var readonlyProp2 = prop;
-				using var propDisposable2 = new DisposableStruct<IntPtr>(static rop => { _ = XLib.XFree(rop); }, readonlyProp2);
-
-				if (_logger.IsEnabled(LogLevel.Trace))
-				{
-					_logger.Trace($"{nameof(WaitForBytes)}: received INCR chunk, {bytes_after} remaining");
-				}
-
-				if (bytes_after == 0)
-				{
-					// end of transfer
-					break;
-				}
-
-				unsafe
-				{
-					var span = new ReadOnlySpan<byte>(prop.ToPointer(), (int)nitems * (actualFormat / 8));
-					stream.Write(span);
-				}
-			}
-
-			return stream.ToArray();
-		}
-
-		if (actualTypeAtom != format)
-		{
-			if (_logger.IsEnabled(LogLevel.Error))
-			{
-				_logger.Error($"{nameof(WaitForBytes)}: expected format {XLib.GetAtomName(x11Window.Display, format)}, instead found {XLib.GetAtomName(x11Window.Display, actualTypeAtom)}");
-			}
-
-			return null;
-		}
-
-		if (nitems == IntPtr.Zero)
-		{
-			return null;
-		}
-
-		var data = new byte[(int)nitems * (actualFormat / 8)];
-		Marshal.Copy(prop, data, 0, data.Length);
-		return data;
-	}
-
-	public static string WaitForText(X11Window x11Window, IntPtr format, IntPtr selection)
-	{
-		using var _ = X11Helper.XLock(x11Window.Display);
-
-		if (TextFormats.TryGetValue(XLib.GetAtomName(x11Window.Display, format), out var enc))
-		{
-			if (_logger.IsEnabled(LogLevel.Trace))
-			{
-				_logger.Trace($"{nameof(WaitForText)}: found acceptable text format, using encoding {enc}");
-			}
-			return enc.GetString(WaitForBytes(x11Window, format, selection));
-		}
-
-		return null;
-	}
+	private static List<IStorageItem> ReadStorageItems(IntPtr selection, IntPtr format, TimeSpan timeout, CancellationToken ct)
+		// Actually, Encoding.ASCII should be enough, but using UTF8 (which is an ASCII superset) is safer.
+		=> ReadBytes(selection, format, timeout, ct) is { } bytes
+			? ProcessUriList(Encoding.UTF8.GetString(bytes)).ToList()
+			: new List<IStorageItem>();
 
 	private IntPtr GetTimestamp()
 	{
