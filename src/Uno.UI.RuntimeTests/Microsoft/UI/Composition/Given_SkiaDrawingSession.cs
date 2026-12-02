@@ -59,6 +59,20 @@ public class Given_SkiaDrawingSession
 		Assert.AreEqual(Matrix4x4.CreateScale(2, 3, 1) * Matrix4x4.CreateTranslation(10, 20, 0), session.TotalMatrix);
 	}
 
+	[TestMethod]
+	public void When_Text_Is_Transformed_Or_Uses_Effects_Then_Lcd_Is_Ineligible()
+	{
+		using var paint = new SKPaint();
+		Assert.IsTrue(SkiaDrawingSession.AllowsLcd(SKMatrix.CreateScaleTranslation(2, 2, 10, 20), paint));
+		Assert.IsFalse(SkiaDrawingSession.AllowsLcd(SKMatrix.CreateRotationDegrees(30), paint));
+		Assert.IsFalse(SkiaDrawingSession.AllowsLcd(SKMatrix.CreateSkew(0.2f, 0), paint));
+		Assert.IsFalse(SkiaDrawingSession.AllowsLcd(SKMatrix.CreateScale(-1, 1), paint));
+		using var blended = new SKPaint { BlendMode = SKBlendMode.Multiply };
+		Assert.IsFalse(SkiaDrawingSession.AllowsLcd(SKMatrix.Identity, blended));
+		using var shaded = new SKPaint { Shader = SKShader.CreateColor(SKColors.Red) };
+		Assert.IsFalse(SkiaDrawingSession.AllowsLcd(SKMatrix.Identity, shaded));
+	}
+
 	private static void AssertRoundTrips(Matrix4x4 matrix)
 	{
 		using var surface = SKSurface.Create(new SKImageInfo(16, 16));

@@ -79,6 +79,79 @@ public partial class Visual : global::Microsoft.UI.Composition.CompositionObject
 	// so ancestor moves — e.g. scrolling — keep it valid; invalidated like _childrenContent plus own PaintDirty).
 	private IRenderRecord? _shadowFallbackContent;
 	private float _shadowFallbackOpacity;
+
+	// LCD text: content is recorded in local coordinates and replayed under TotalMatrix, so the recorder can't see a
+	// rotation, skew or mirror that would give subpixel glyphs colour fringes. _content remembers whether it was
+	// recorded with grayscale glyphs and is re-recorded when TotalMatrix changes that answer. The collapsed caches
+	// remember the TotalMatrix they were recorded under (see KeepsTextDecisions); while the owner's
+	// matrix isn't LCD-safe, everything recorded into them is grayscale, so a rotation animation keeps replaying one
+	// recording. The cost is that text counter-rotated back to upright inside a rotated owner is drawn grayscale.
+	// Known limit: a RedirectVisual or CompositionVisualSurface replays its source's _content, which was decided for
+	// the source's own matrix, so a rotated redirect of upright text keeps LCD coverage.
+	private bool _contentGrayscaleText;
+	private Matrix4x4 _childrenContentTextMatrix;
+	private Matrix4x4 _shadowFallbackTextMatrix;
+	// Whether everything in the cache was recorded grayscale, because of this owner or an enclosing cache.
+	private bool _childrenContentGrayscaleText;
+	private bool _shadowFallbackGrayscaleText;
+
+	private static volatile bool _trackLcdTextForTesting;
+
+	/// <summary>Tracks LCD text decisions without the desktop font settings, so tests can exercise them.</summary>
+	internal static bool TrackLcdTextForTesting
+	{
+		get => _trackLcdTextForTesting;
+		set => _trackLcdTextForTesting = value;
+	}
+
+	private static bool TracksLcdText => TrackLcdTextForTesting || LinuxFontRenderingSettings.Enabled;
+
+	// Whether subpixel glyphs replayed under this matrix stay correct: axis-aligned, unskewed, positively scaled and
+	// without perspective. Same rule as the Skia session's check of its canvas matrix.
+	internal static bool IsLcdTextMatrix(in Matrix4x4 matrix)
+		=> matrix.M12 == 0 && matrix.M21 == 0 && matrix.M14 == 0 && matrix.M24 == 0 && matrix.M44 == 1
+			&& matrix.M11 > 0 && matrix.M22 > 0 && float.IsFinite(matrix.M11) && float.IsFinite(matrix.M22);
+
+	// A cached subtree recording holds each descendant's text decision for the owner's matrix at recording time.
+	// When the owner's matrix is LCD-safe and has no Z terms that reach the descendants' X and Y (M31, M32, M34)
+	// both before and after, a descendant's matrix differs from its relative matrix only by a positive axis-aligned
+	// scale and a translation, which keep every decision. When it is unsafe both before and after, everything in the
+	// recording is grayscale (see GrayscaleTextFor), which stays right. Otherwise only the same matrix, translation
+	// included, keeps the decisions: a descendant whose own matrix has a W term (M14, M24) picks up the owner's
+	// translation as skew when the owner has a Z term, e.g. an owner with M34 = 1/8 and a child with M13 = -1/2 and
+	// M14 = 1/16 is upright until the owner's M42 moves away from 0.
+	private static bool KeepsTextDecisions(in Matrix4x4 recorded, in Matrix4x4 current)
+	{
+		if (recorded == current)
+		{
+			return true;
+		}
+		var recordedSafe = IsLcdTextMatrix(recorded);
+		var currentSafe = IsLcdTextMatrix(current);
+		return recordedSafe && currentSafe
+			? HasNoPlanarZTerms(recorded) && HasNoPlanarZTerms(current)
+			: !recordedSafe && !currentSafe;
+
+		static bool HasNoPlanarZTerms(in Matrix4x4 matrix) => matrix.M31 == 0 && matrix.M32 == 0 && matrix.M34 == 0;
+	}
+
+	// Whether text this visual records into a session drawing for it must be grayscale: its own matrix isn't LCD-safe,
+	// or it records into a cache whose owner's matrix isn't.
+	private static bool GrayscaleTextFor(Visual visual, IDrawingSession session)
+		=> TracksLcdText
+			&& (!IsLcdTextMatrix(visual.TotalMatrix) || session is IGrayscaleTextSession { GrayscaleText: true });
+
+	// Whether a cache recorded with these text decisions can still be replayed.
+	private static bool KeepsTextDecisions(bool recordedGrayscale, in Matrix4x4 recordedMatrix, bool grayscale, in Matrix4x4 matrix)
+		=> recordedGrayscale == grayscale && KeepsTextDecisions(recordedMatrix, matrix);
+
+	private static void MarkGrayscaleText(ICommandRecorder recording, bool grayscale)
+	{
+		if (grayscale && recording is IGrayscaleTextSession textRecording)
+		{
+			textRecording.GrayscaleText = true;
+		}
+	}
 	private Matrix4x4 _shadowFallbackMatrix;
 	private bool _hasShadowFallbackDamageRect;
 	private Rect _shadowFallbackDamageRect;
@@ -624,9 +697,13 @@ public partial class Visual : global::Microsoft.UI.Composition.CompositionObject
 				if (renderData is null || _subtreeChangedThisFrame
 					|| (_flags & VisualFlags.PaintDirty) != 0
 					|| RequiresRepaintOnEveryFrame
-					|| _shadowFallbackOpacity != session.Opacity)
+					|| _shadowFallbackOpacity != session.Opacity
+					|| (TracksLcdText && !KeepsTextDecisions(_shadowFallbackGrayscaleText, _shadowFallbackTextMatrix,
+						GrayscaleTextFor(this, session.Session), TotalMatrix)))
 				{
 					var recording = CreateRecording(parentSession.Session.Factory);
+					var shadowGrayscaleText = GrayscaleTextFor(this, session.Session);
+					MarkGrayscaleText(recording, shadowGrayscaleText);
 					_factory.CreateInstance(this, recording, session.Opacity, session.Damage, out var childSession);
 					using (childSession)
 					{
@@ -643,6 +720,8 @@ public partial class Visual : global::Microsoft.UI.Composition.CompositionObject
 					{
 						_shadowFallbackContent = renderData;
 						_shadowFallbackOpacity = session.Opacity;
+						_shadowFallbackTextMatrix = TotalMatrix;
+						_shadowFallbackGrayscaleText = shadowGrayscaleText;
 					}
 					else
 					{
@@ -692,21 +771,43 @@ public partial class Visual : global::Microsoft.UI.Composition.CompositionObject
 #if DEBUG
 			var saveCount = session.Session.SaveCount;
 #endif
+			var grayscaleText = GrayscaleTextFor(visual, session.Session);
 			if (visual.RequiresRepaintOnEveryFrame)
 			{
 				visual.InvalidateParentChildrenPicture(includeSelf: false);
 				// Repaint-every-frame content (e.g. an effect brush over already-drawn area): paint directly, uncached.
 				visual.ContributeDamageOnPaint(contentChanged: true, session.Damage, clipChanged, clipBounds);
-				visual.Paint(session);
+				// The session may itself be a recording replayed under a matrix it doesn't know.
+				var textSession = grayscaleText ? session.Session as IGrayscaleTextSession : null;
+				var wasGrayscale = textSession?.GrayscaleText ?? false;
+				if (textSession is not null)
+				{
+					textSession.GrayscaleText = true;
+				}
+				try
+				{
+					visual.Paint(session);
+				}
+				finally
+				{
+					if (textSession is not null)
+					{
+						textSession.GrayscaleText = wasGrayscale;
+					}
+				}
 			}
 			else
 			{
-				var contentChanged = (visual._flags & VisualFlags.PaintDirty) != 0;
+				// A recording made for the other text decision is stale: re-record it, which also repaints its area.
+				// A rotation animation re-records once when it starts and once when it ends.
+				var contentChanged = (visual._flags & VisualFlags.PaintDirty) != 0
+					|| (visual._content is not null && visual._contentGrayscaleText != grayscaleText);
 				if (contentChanged)
 				{
 					visual._flags &= ~VisualFlags.PaintDirty;
 
 					var recording = CreateRecording(session.Session.Factory);
+					MarkGrayscaleText(recording, grayscaleText);
 					_factory.CreateInstance(visual, recording, session.Opacity, session.Damage, out var recorderSession);
 					using (recorderSession)
 					{
@@ -716,6 +817,7 @@ public partial class Visual : global::Microsoft.UI.Composition.CompositionObject
 
 					visual._content?.Dispose();
 					visual._content = recording.Finish();
+					visual._contentGrayscaleText = grayscaleText;
 				}
 
 				// Contribute damage whether or not the content was re-recorded: a moved-but-unchanged visual keeps its
@@ -737,6 +839,20 @@ public partial class Visual : global::Microsoft.UI.Composition.CompositionObject
 
 		static void RenderChildrenStep(Visual visual, PaintingSession session, bool applyChildOptimization, Rect cullRect, bool clipChanged, Rect clipBounds)
 		{
+			if (visual._childrenContent is not null && TracksLcdText
+				&& !KeepsTextDecisions(visual._childrenContentGrayscaleText, visual._childrenContentTextMatrix,
+					GrayscaleTextFor(visual, session.Session), visual.TotalMatrix))
+			{
+				// The cached subtree holds text recorded for another transform: walk the children again, so each one
+				// re-records for its new matrix. They damage their new placements; the old one is damaged here.
+				if (visual._hasChildrenContentDamageRect)
+				{
+					session.Damage?.UnionRect(visual._childrenContentDamageRect);
+				}
+				visual._childrenContent.Dispose();
+				visual._childrenContent = null;
+			}
+
 			if (visual._childrenContent is { } childrenContent)
 			{
 				// Replaying under a changed matrix (an ancestor moved, e.g. scrolling): the skipped children
@@ -778,6 +894,8 @@ public partial class Visual : global::Microsoft.UI.Composition.CompositionObject
 			else
 			{
 				var recording = CreateRecording(session.Session.Factory);
+				var childrenGrayscaleText = GrayscaleTextFor(visual, session.Session);
+				MarkGrayscaleText(recording, childrenGrayscaleText);
 				_factory.CreateInstance(visual, recording, session.Opacity, session.Damage, out var childSession);
 				using (childSession)
 				{
@@ -799,6 +917,8 @@ public partial class Visual : global::Microsoft.UI.Composition.CompositionObject
 				{
 					visual._childrenContent?.Dispose();
 					visual._childrenContent = content;
+					visual._childrenContentTextMatrix = visual.TotalMatrix;
+					visual._childrenContentGrayscaleText = childrenGrayscaleText;
 					// The record walk just let every child contribute damage at the current placement; seed the
 					// replay-move bookkeeping from it so the first moved replay damages this area as "previous".
 					visual._childrenContentMatrix = visual.TotalMatrix;

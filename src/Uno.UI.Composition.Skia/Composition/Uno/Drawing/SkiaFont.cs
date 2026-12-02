@@ -39,6 +39,22 @@ internal sealed class SkiaFont : IFont
 
 	internal SKFont NativeFont => _font;
 
+	private SKFont? _grayscaleFont;
+
+	/// <summary>A grayscale-antialiased twin of an LCD font, created once, for runs LCD coverage would distort.</summary>
+	internal SKFont GrayscaleFont => _font.Edging != SKFontEdging.SubpixelAntialias ? _font
+		: _grayscaleFont ??= new SKFont(_font.Typeface, _font.Size, _font.ScaleX, _font.SkewX)
+		{
+			Edging = SKFontEdging.Antialias,
+			Hinting = _font.Hinting,
+			Subpixel = _font.Subpixel,
+			BaselineSnap = _font.BaselineSnap,
+			ForceAutoHinting = _font.ForceAutoHinting,
+			LinearMetrics = _font.LinearMetrics,
+			EmbeddedBitmaps = _font.EmbeddedBitmaps,
+			Embolden = _font.Embolden,
+		};
+
 	public float Ascent => _metrics.Ascent;
 
 	public float Descent => _metrics.Descent;
