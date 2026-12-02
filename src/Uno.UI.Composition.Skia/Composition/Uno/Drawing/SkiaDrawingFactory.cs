@@ -31,6 +31,7 @@ internal sealed class SkiaDrawingFactory :
 	private SKSurface? _glSurface;
 	private int _glWidth;
 	private int _glHeight;
+	private DisplaySubpixelOrder _glSubpixelOrder;
 
 	// Metal state (built lazily on the first Metal present from the host's device/queue). The per-frame texture
 	// changes, so the render target + surface are recreated each present; the GRContext is cached.
@@ -195,7 +196,7 @@ internal sealed class SkiaDrawingFactory :
 			}
 		}
 
-		if (_glSurface is null || gl.Width != _glWidth || gl.Height != _glHeight)
+		if (_glSurface is null || gl.Width != _glWidth || gl.Height != _glHeight || gl.SubpixelOrder != _glSubpixelOrder)
 		{
 			// Drop the cache (fields and keys together) before rebuilding: a failed wrap must leave nothing behind
 			// that a later frame could mistake for a live surface, or the window never recovers.
@@ -213,7 +214,11 @@ internal sealed class SkiaDrawingFactory :
 			var samples = Math.Min(gl.SampleCount, _glContext.GetMaxSurfaceSampleCount(colorType));
 			var renderTarget = new GRBackendRenderTarget(gl.Width, gl.Height, samples, gl.StencilBits, info);
 			// BottomLeft to match OpenGL's origin.
-			var surface = SKSurface.Create(_glContext, renderTarget, GRSurfaceOrigin.BottomLeft, colorType);
+			var geometry = SkiaPresentSession.GetPixelGeometry(gl.SubpixelOrder);
+			using var properties = geometry == SKPixelGeometry.Unknown ? null : new SKSurfaceProperties(geometry);
+			var surface = properties is null
+				? SKSurface.Create(_glContext, renderTarget, GRSurfaceOrigin.BottomLeft, colorType)
+				: SKSurface.Create(_glContext, renderTarget, GRSurfaceOrigin.BottomLeft, colorType, null, properties);
 			if (surface is null)
 			{
 				renderTarget.Dispose();
@@ -224,6 +229,7 @@ internal sealed class SkiaDrawingFactory :
 			_glSurface = surface;
 			_glWidth = gl.Width;
 			_glHeight = gl.Height;
+			_glSubpixelOrder = gl.SubpixelOrder;
 		}
 
 		// A host that retains through its own framebuffer blits with raw GL calls at present, which rebinds

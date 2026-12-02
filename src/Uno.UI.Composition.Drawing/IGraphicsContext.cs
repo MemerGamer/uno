@@ -59,6 +59,9 @@ internal interface ISwapChain : IGraphicsContext
 /// </summary>
 public interface IRenderTarget : IDisposable
 {
+	/// <summary>Physical subpixel order if the host can present this framebuffer without resampling.</summary>
+	DisplaySubpixelOrder SubpixelOrder => DisplaySubpixelOrder.Unknown;
+
 	int Width { get; }
 
 	int Height { get; }

@@ -227,7 +227,7 @@ internal sealed class WaylandXamlRootHost : IXamlRootHost, IWaylandFrameGate, IW
 			case GraphicsContextKind.OpenGLES:
 				try
 				{
-					return new WaylandEglGraphicsContext(_connection.Display.NativeHandle, _surface, PrepareCommit);
+					return new WaylandEglGraphicsContext(_connection.Display.NativeHandle, _surface, PrepareCommit, GetTextSubpixelOrder);
 				}
 				catch (Exception error) when (error is InvalidOperationException or NotSupportedException or DllNotFoundException or EntryPointNotFoundException)
 				{

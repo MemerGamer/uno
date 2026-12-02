@@ -50,10 +50,12 @@ internal sealed class WaylandEglGraphicsContext : IWaylandGraphicsContext, IGLDe
 	private bool _swapIntervalSet;
 	private bool _disposed;
 	private EglRenderTarget? _target;
+	private readonly Func<DisplaySubpixelOrder> _getSubpixelOrder;
 
-	public WaylandEglGraphicsContext(IntPtr wlDisplay, WlSurface surface, WaylandCommitGate prepareCommit)
+	public WaylandEglGraphicsContext(IntPtr wlDisplay, WlSurface surface, WaylandCommitGate prepareCommit, Func<DisplaySubpixelOrder> getSubpixelOrder)
 	{
 		_prepareCommit = prepareCommit;
+		_getSubpixelOrder = getSubpixelOrder;
 		try
 		{
 			_display = WaylandEglDisplay.Acquire(wlDisplay);
@@ -119,6 +121,12 @@ internal sealed class WaylandEglGraphicsContext : IWaylandGraphicsContext, IGLDe
 		{
 			// Single-sampled when retained: the blit cannot resolve a multisampled attachment.
 			_target = new EglRenderTarget(width, height, retained ? 0 : _samples, retained ? _retained.StencilBits : _stencil, id);
+		}
+		var order = _getSubpixelOrder();
+		if (_target.SubpixelOrder != order)
+		{
+			_target.SubpixelOrder = order;
+			_contentsPreserved = false;
 		}
 		_frameAcquired = true;
 		return _target;
@@ -257,6 +265,7 @@ internal sealed class WaylandEglGraphicsContext : IWaylandGraphicsContext, IGLDe
 
 	private sealed class EglRenderTarget(int width, int height, int sampleCount, int stencilBits, uint framebufferId) : IGLRenderTarget
 	{
+		public DisplaySubpixelOrder SubpixelOrder { get; set; }
 		public uint FramebufferId => framebufferId;
 		public int SampleCount => sampleCount;
 		public int StencilBits => stencilBits;
