@@ -156,13 +156,13 @@ A few cases always render grayscale text, even when the display reports a layout
 
 A `RedirectVisual` or a `CompositionVisualSurface` reuses its source's recorded content, which follows the source's own transform: if only the redirect is rotated, its text can keep LCD coverage and show colour fringes.
 
-Only fontconfig is read. Settings that a desktop keeps elsewhere, such as GNOME's `org.gnome.desktop.interface` keys in GSettings, are not applied unless fontconfig mirrors them.
+The desktop environment's preference refines fontconfig's `rgba`. On KDE Plasma, Uno reads `XftSubPixel` from the `[General]` group of `kdeglobals`, in the system configuration directories (`XDG_CONFIG_DIRS`), Plasma's `~/.config/kdedefaults` and the user's configuration directory, honouring `[$i]` locks. KDE's antialiasing switch reaches Uno through fontconfig. On GNOME, Uno reads `font-antialiasing` and `font-rgba-order` through the settings portal without blocking the window: until the answer arrives, fontconfig's settings apply, and the window is redrawn when it does. The settings are read once: later changes in GNOME's settings apply after the app restarts. GNOME's `none` antialiasing gives grayscale text, not aliased text. A desktop set to grayscale or no antialiasing turns LCD text off, and an order that differs from the display's layout keeps text in grayscale. Like fontconfig, the desktop preference can't turn LCD text on where the display doesn't report a layout.
 
-The following environment variables override fontconfig for diagnostics:
+The following environment variables override these settings for diagnostics:
 
 | Variable | Values | Effect |
 |----------|--------|--------|
-| `UNO_SKIA_TEXT_RGBA` | `rgb`, `bgr`, `vrgb`, `vbgr`, `none` | Replaces fontconfig's `rgba`. `none` turns LCD text off. Any other value cannot turn LCD text on unless the display reports the same layout. |
+| `UNO_SKIA_TEXT_RGBA` | `rgb`, `bgr`, `vrgb`, `vbgr`, `none` | Replaces fontconfig's `rgba` and the desktop environment's preference. `none` turns LCD text off. Any other value cannot turn LCD text on unless the display reports the same layout. |
 | `UNO_SKIA_TEXT_HINTING` | `none`, `slight`, `normal`, `full` | Replaces fontconfig's hinting. |
 
 ## .NET Native AOT support

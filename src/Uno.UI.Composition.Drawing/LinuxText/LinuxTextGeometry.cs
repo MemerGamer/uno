@@ -43,12 +43,32 @@ internal static class LinuxTextGeometry
 	/// the display order is unknown, antialiasing or subpixel rendering is turned off, or the configured order differs.
 	/// </summary>
 	internal static DisplaySubpixelOrder Apply(DisplaySubpixelOrder display, LinuxFontRenderingSettings settings)
+		=> Apply(display, settings, LinuxDesktopTextPreference.Unset);
+
+	/// <summary>
+	/// As <see cref="Apply(DisplaySubpixelOrder, LinuxFontRenderingSettings)"/>, also honouring the desktop environment's
+	/// preference. It replaces the fontconfig order, but not an UNO_SKIA_TEXT_RGBA override, and any opt-out wins.
+	/// Neither can enable LCD text for an order the display server does not report.
+	/// </summary>
+	internal static DisplaySubpixelOrder Apply(DisplaySubpixelOrder display, LinuxFontRenderingSettings settings, LinuxDesktopTextPreference desktop)
 	{
 		if (display == DisplaySubpixelOrder.Unknown || !settings.Antialias || settings.ExplicitNone)
 		{
 			return DisplaySubpixelOrder.Unknown;
 		}
-		return settings.PixelGeometry == DisplaySubpixelOrder.Unknown || settings.PixelGeometry == display
+		var preferred = settings.PixelGeometry;
+		if (!settings.RgbaOverridden)
+		{
+			if (desktop.ExplicitNone)
+			{
+				return DisplaySubpixelOrder.Unknown;
+			}
+			if (desktop.Order != DisplaySubpixelOrder.Unknown)
+			{
+				preferred = desktop.Order;
+			}
+		}
+		return preferred == DisplaySubpixelOrder.Unknown || preferred == display
 			? display
 			: DisplaySubpixelOrder.Unknown;
 	}

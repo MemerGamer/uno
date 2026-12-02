@@ -40,6 +40,9 @@ internal sealed record LinuxFontRenderingSettings(bool Antialias, LinuxFontHinti
 
 	internal bool HintingOverridden { get; init; }
 
+	/// <summary>UNO_SKIA_TEXT_RGBA set the preference: the desktop environment's one is then ignored.</summary>
+	internal bool RgbaOverridden { get; init; }
+
 	/// <summary>The user explicitly asked for no subpixel rendering (fontconfig rgba=none or UNO_SKIA_TEXT_RGBA=none).</summary>
 	internal bool ExplicitNone { get; init; }
 
@@ -67,7 +70,7 @@ internal sealed record LinuxFontRenderingSettings(bool Antialias, LinuxFontHinti
 		var settings = this;
 		if (LinuxTextGeometry.TryParse(rgba, out var order, out var explicitNone))
 		{
-			settings = settings with { PixelGeometry = order, ExplicitNone = explicitNone };
+			settings = settings with { PixelGeometry = order, ExplicitNone = explicitNone, RgbaOverridden = true };
 		}
 
 		LinuxFontHinting? parsedHinting = hinting?.Trim().ToLowerInvariant() switch
