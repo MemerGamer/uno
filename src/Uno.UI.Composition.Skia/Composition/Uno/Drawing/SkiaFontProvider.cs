@@ -256,11 +256,37 @@ internal sealed class SkiaFontProvider : IFontProvider
 
 	private static IFont MakeFont(SkiaFontFace face, float fontSize) => new SkiaFont(CreateSKFont(face, fontSize), face);
 
-	private static SKFont CreateSKFont(SkiaFontFace face, float fontSize) => new(face.Typeface, fontSize)
+	private static SKFont CreateSKFont(SkiaFontFace face, float fontSize)
 	{
-		Edging = TextEdging,
-		Subpixel = true,
-	};
+		var font = new SKFont(face.Typeface, fontSize)
+		{
+			Edging = TextEdging,
+			Subpixel = true,
+		};
+
+		if (LinuxFontRenderingSettings.Enabled)
+		{
+			var settings = LinuxFontRenderingSettings.Current;
+			font.Edging = !settings.Antialias ? SKFontEdging.Alias
+				: settings.ExplicitNone ? SKFontEdging.Antialias : SKFontEdging.SubpixelAntialias;
+			if (settings.HasFontConfig || settings.HintingOverridden)
+			{
+				font.Hinting = settings.Hinting switch
+				{
+					LinuxFontHinting.None => SKFontHinting.None,
+					LinuxFontHinting.Slight => SKFontHinting.Slight,
+					LinuxFontHinting.Full => SKFontHinting.Full,
+					_ => SKFontHinting.Normal,
+				};
+			}
+			if (settings.HasFontConfig)
+			{
+				font.ForceAutoHinting = settings.ForceAutoHinting;
+			}
+		}
+
+		return font;
+	}
 
 	/// <summary>
 	/// Loads face 0 of <paramref name="data"/>. If the file is a TrueType/OpenType collection (.ttc/.otc),

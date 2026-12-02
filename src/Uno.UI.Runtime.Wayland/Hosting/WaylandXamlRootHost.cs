@@ -11,6 +11,7 @@ using Uno.UI.Composition;
 using Uno.UI.Composition.Drawing;
 using Uno.UI.Helpers;
 using Uno.UI.Hosting;
+using Uno.UI.Runtime.Linux;
 using Uno.UI.Runtime.Wayland.Input;
 using Uno.UI.Runtime.Wayland.Protocols;
 using Uno.UI.Runtime.Wayland.Rendering;
@@ -101,6 +102,10 @@ internal sealed class WaylandXamlRootHost : IXamlRootHost, IWaylandFrameGate, IW
 
 			// Input sources must exist before registration: Uno resolves them per IXamlRootHost.
 			XamlRootMap.Register(xamlRoot, this);
+			if (LinuxFontRenderingSettings.Enabled)
+			{
+				_ = LinuxDesktopTextGeometry.InvalidateWhenReadyAsync(InvalidateRender);
+			}
 		}
 		catch
 		{
@@ -159,22 +164,31 @@ internal sealed class WaylandXamlRootHost : IXamlRootHost, IWaylandFrameGate, IW
 		}
 	}
 
-	private static readonly bool _lcdTextEnabled = Environment.GetEnvironmentVariable("UNO_SKIA_TEXT_LCD") == "on";
 	private IReadOnlyCollection<WaylandOutputInfo> _textOutputs = Array.Empty<WaylandOutputInfo>();
 
 	internal void PublishTextOutputs(IReadOnlyCollection<WaylandOutputInfo> outputs)
 	{
 		Volatile.Write(ref _textOutputs, outputs);
-		if (_lcdTextEnabled)
+		if (LinuxFontRenderingSettings.Enabled)
 		{
 			InvalidateRender();
 		}
 	}
 
 	private DisplaySubpixelOrder GetTextSubpixelOrder()
-		=> _lcdTextEnabled && BackgroundColor is { A: 255 } && _renderer is { } renderer
-			? WaylandTextGeometry.Resolve(Volatile.Read(ref _textOutputs), renderer.Scale.EffectiveScale)
+	{
+		if (!LinuxFontRenderingSettings.Enabled || BackgroundColor is not { A: 255 } || _renderer is not { } renderer)
+		{
+			return DisplaySubpixelOrder.Unknown;
+		}
+
+		var preferences = LinuxFontRenderingSettings.Current;
+		var desktop = LinuxDesktopTextGeometry.Current;
+		var configured = preferences.GetConfiguredGeometry(desktop.IsCompletedSuccessfully ? desktop.Result : null);
+		return preferences.Antialias && !configured.ExplicitNone
+			? WaylandTextGeometry.Resolve(Volatile.Read(ref _textOutputs), renderer.Scale.EffectiveScale, configured)
 			: DisplaySubpixelOrder.Unknown;
+	}
 
 	public void InvalidateRender()
 	{

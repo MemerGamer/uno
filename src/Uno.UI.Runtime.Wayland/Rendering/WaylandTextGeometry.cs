@@ -6,7 +6,7 @@ namespace Uno.UI.Runtime.Wayland.Rendering;
 
 internal static class WaylandTextGeometry
 {
-	internal static DisplaySubpixelOrder Resolve(IReadOnlyCollection<WaylandOutputInfo> outputs, double scale)
+	internal static DisplaySubpixelOrder Resolve(IReadOnlyCollection<WaylandOutputInfo> outputs, double scale, LinuxTextGeometry? configured = null)
 	{
 		if (!double.IsFinite(scale) || scale < 1 || scale != Math.Truncate(scale))
 		{
@@ -29,6 +29,14 @@ internal static class WaylandTextGeometry
 				5 => DisplaySubpixelOrder.VerticalBgr,
 				_ => DisplaySubpixelOrder.Unknown,
 			};
+			if (configured is { Source: LinuxTextGeometrySource.Environment, PixelGeometry: not DisplaySubpixelOrder.Unknown })
+			{
+				candidate = configured.PixelGeometry;
+			}
+			else if (output.Subpixel == 0 && configured is { } fallback)
+			{
+				candidate = fallback.PixelGeometry;
+			}
 			if (candidate == DisplaySubpixelOrder.Unknown || (order != DisplaySubpixelOrder.Unknown && candidate != order))
 			{
 				return DisplaySubpixelOrder.Unknown;

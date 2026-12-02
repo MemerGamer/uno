@@ -31,7 +31,7 @@ public sealed class Given_WaylandTextGeometry
 
 		var resolver = wayland.GetType("Uno.UI.Runtime.Wayland.Rendering.WaylandTextGeometry", throwOnError: true)!
 			.GetMethod("Resolve", BindingFlags.Static | BindingFlags.NonPublic)!;
-		Assert.AreEqual(expected, (DisplaySubpixelOrder)resolver.Invoke(null, [outputs, surfaceScale])!);
+		Assert.AreEqual(expected, (DisplaySubpixelOrder)resolver.Invoke(null, [outputs, surfaceScale, null])!);
 
 		object CreateOutput(int order, int rotation)
 		{
