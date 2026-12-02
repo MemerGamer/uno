@@ -19,11 +19,61 @@ internal enum X11DropRead
 
 internal static class X11DragActions
 {
+	internal const uint ShiftMask = 1;
+	internal const uint ControlMask = 4;
+
+	internal static uint ChooseButton(uint mask)
+		=> (mask & 0x100) != 0 ? 1u : (mask & 0x200) != 0 ? 2u : (mask & 0x400) != 0 ? 3u : 0u;
+
+	internal static bool IsButtonHeld(uint mask, uint button)
+		=> button is >= 1 and <= 3 && (mask & (0x100u << (int)(button - 1))) != 0;
+
+	internal static bool IsReleaseButton(uint button, uint initiatingButton)
+		=> initiatingButton is >= 1 and <= 3 && button == initiatingButton;
+
+	internal static DataPackageOperation Allowed(DataPackageOperation allowed)
+		=> allowed == DataPackageOperation.None ? DataPackageOperation.Copy : allowed;
+
+	/// <summary>
+	/// Source side: the operations negotiated with a target of <paramref name="version"/>. A target before version 5
+	/// can't report that a move failed, so it is only offered a copy (or a link); a drag that allows only Move copies.
+	/// </summary>
+	internal static DataPackageOperation SourceAllowed(DataPackageOperation allowed, int version)
+	{
+		allowed = Allowed(allowed);
+		var offered = version < 5 ? allowed & ~DataPackageOperation.Move : allowed;
+		return offered == DataPackageOperation.None ? DataPackageOperation.Copy : offered;
+	}
+
+	internal static DataPackageOperation Choose(uint modifiers, DataPackageOperation allowed)
+	{
+		allowed = Allowed(allowed);
+		var requested = (modifiers & (ShiftMask | ControlMask)) switch
+		{
+			ShiftMask | ControlMask => DataPackageOperation.Link,
+			ShiftMask => DataPackageOperation.Move,
+			ControlMask => DataPackageOperation.Copy,
+			_ => DataPackageOperation.None
+		};
+		return (requested & allowed) != 0 ? requested
+			: (allowed & DataPackageOperation.Copy) != 0 ? DataPackageOperation.Copy
+			: (allowed & DataPackageOperation.Move) != 0 ? DataPackageOperation.Move
+			: (allowed & DataPackageOperation.Link) != 0 ? DataPackageOperation.Link
+			: DataPackageOperation.Copy;
+	}
+
 	internal static string ToName(DataPackageOperation operation) => operation switch
 	{
 		DataPackageOperation.Move => "XdndActionMove",
 		DataPackageOperation.Link => "XdndActionLink",
 		_ => "XdndActionCopy"
+	};
+
+	internal static DataPackageOperation FromName(string? name) => name switch
+	{
+		"XdndActionMove" => DataPackageOperation.Move,
+		"XdndActionLink" => DataPackageOperation.Link,
+		_ => DataPackageOperation.Copy
 	};
 
 	// Target side: an action atom name sent by a source; XdndActionPrivate maps to Copy.
@@ -97,4 +147,8 @@ internal static class X11DragActions
 		=> (accepted & requested) != 0 ? requested
 			: (accepted & DataPackageOperation.Copy) != 0 ? DataPackageOperation.Copy
 			: DataPackageOperation.None;
+
+	internal static uint PackPosition(int x, int y) => ((uint)(ushort)x << 16) | (ushort)y;
+
+	internal static uint EnterFlags(int version, int targetCount) => ((uint)version << 24) | (targetCount > 3 ? 1u : 0u);
 }

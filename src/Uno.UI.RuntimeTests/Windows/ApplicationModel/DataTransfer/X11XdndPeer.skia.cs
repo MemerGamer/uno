@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
 
 namespace Uno.UI.RuntimeTests.Tests;
 
@@ -13,7 +14,7 @@ namespace Uno.UI.RuntimeTests.Tests;
 /// libX11 alone (https://freedesktop.org/wiki/Specifications/XDND/, ICCCM 2.4 and 2.7.2). It also drives the real
 /// pointer and keyboard through XTest. Events are processed by <see cref="Pump"/>, never on a thread of its own.
 /// </summary>
-internal sealed class X11XdndPeer : IDisposable
+internal sealed class X11XdndPeer : IDisposable, IAsyncDisposable
 {
 	private const string LibX11 = "libX11.so.6";
 	private const string LibXtst = "libXtst.so.6";
@@ -33,6 +34,7 @@ internal sealed class X11XdndPeer : IDisposable
 	private readonly List<IntPtr> _windows = new();
 	private readonly IntPtr _event = Marshal.AllocHGlobal(EventSize);
 	private bool _buttonDown;
+	private bool _shiftDown;
 
 	private X11XdndPeer(IntPtr display)
 	{
@@ -177,10 +179,16 @@ internal sealed class X11XdndPeer : IDisposable
 		return Source;
 	}
 
-	public TargetRole StartTarget(int x, int y, int width, int height, TargetMode mode, string action = "XdndActionCopy")
+	/// <summary>
+	/// The native XdndSelection owner of this attempt's drag from the app, once it took the selection: <see cref="DisposeAsync"/>
+	/// waits for it to give the selection up, whatever the target saw.
+	/// </summary>
+	public IntPtr DragOwner { get; set; }
+
+	public TargetRole StartTarget(int x, int y, int width, int height, TargetMode mode, string action = "XdndActionCopy", int version = 5)
 	{
 		var window = CreateWindow(x, y, width, height, mapped: true);
-		ChangeProperty(window, Atom("XdndAware"), Atom("ATOM"), new IntPtr[] { 5 });
+		ChangeProperty(window, Atom("XdndAware"), Atom("ATOM"), new IntPtr[] { version });
 		_ = XSync(Display, 0);
 		Target = new TargetRole(this, window, mode, action);
 		return Target;
@@ -243,7 +251,7 @@ internal sealed class X11XdndPeer : IDisposable
 						time: Marshal.ReadIntPtr(_event, 72));
 					break;
 				case SelectionNotify:
-					Target?.OnSelectionNotify(property: Marshal.ReadIntPtr(_event, 56));
+					Target?.OnSelectionNotify(target: Marshal.ReadIntPtr(_event, 48), property: Marshal.ReadIntPtr(_event, 56));
 					break;
 				case PropertyNotify:
 					var changed = Marshal.ReadIntPtr(_event, 32);
@@ -275,6 +283,15 @@ internal sealed class X11XdndPeer : IDisposable
 		_ = XFlush(Display);
 	}
 
+	/// <summary>Holds or releases Shift, which asks an XDND source to move.</summary>
+	public void Shift(bool down)
+	{
+		_shiftDown = down;
+		var keycode = XKeysymToKeycode(Display, (IntPtr)0xffe1);
+		_ = XTestFakeKeyEvent(Display, keycode, down ? 1 : 0, IntPtr.Zero);
+		_ = XFlush(Display);
+	}
+
 	public void PressEscape()
 	{
 		var keycode = XKeysymToKeycode(Display, (IntPtr)0xff1b);
@@ -283,18 +300,123 @@ internal sealed class X11XdndPeer : IDisposable
 		_ = XFlush(Display);
 	}
 
-	public void Dispose()
+	/// <summary>
+	/// Ends this attempt's drag before the windows go, so the next attempt starts a drag of its own: cancels while the
+	/// source still holds its grabs, then pumps, failing any drop the target got (one may still be queued), until the
+	/// drag's owner gave XdndSelection up. A drag that keeps it throws here, in the attempt that left it. It waits with
+	/// Task.Delay, so the UI thread keeps running and the app ends its side of the drag meanwhile.
+	/// </summary>
+	public async ValueTask DisposeAsync()
 	{
+		var dragOwner = DragOwner;
+		var settle = MustSettle(dragOwner);
 		if (_buttonDown)
 		{
+			PressEscape();
+			await SettleAsync(200);
 			Button(down: false);
 		}
+		if (_shiftDown)
+		{
+			Shift(down: false);
+		}
+		var kept = IntPtr.Zero;
+		if (settle)
+		{
+			// A finished drag keeps the selection 5 s for late reads, a pending read at most 5 s more.
+			var deadline = Environment.TickCount64 + 15000;
+			while (HeldBy(dragOwner) is var owner && owner != IntPtr.Zero)
+			{
+				if (Environment.TickCount64 >= deadline)
+				{
+					kept = owner;
+					break;
+				}
+				await SettleAsync(50);
+			}
+		}
+		Close();
+		if (kept != IntPtr.Zero)
+		{
+			throw new InvalidOperationException($"The drag of this attempt still holds XdndSelection (owner {kept:X}) after its cleanup.");
+		}
+	}
+
+	/// <summary>The synchronous cleanup, for tests whose peer is only a source: it blocks the calling thread.</summary>
+	public void Dispose()
+	{
+		var dragOwner = DragOwner;
+		var settle = MustSettle(dragOwner);
+		if (_buttonDown)
+		{
+			PressEscape();
+			Settle(200);
+			Button(down: false);
+		}
+		if (_shiftDown)
+		{
+			Shift(down: false);
+		}
+		if (settle)
+		{
+			var deadline = Environment.TickCount64 + 8000;
+			while (Environment.TickCount64 < deadline && HeldBy(dragOwner) != IntPtr.Zero)
+			{
+				Settle(50);
+			}
+		}
+		Close();
+	}
+
+	private bool MustSettle(IntPtr dragOwner)
+		=> _buttonDown || Target is { Dropped: true, SentFinished: false }
+			|| (dragOwner != IntPtr.Zero && SelectionOwner("XdndSelection") == dragOwner);
+
+	// The client of another process that still holds XdndSelection: the drag's owner when known, else anyone.
+	private IntPtr HeldBy(IntPtr dragOwner)
+		=> SelectionOwner("XdndSelection") is var owner && owner != IntPtr.Zero && !_windows.Contains(owner)
+			&& (dragOwner == IntPtr.Zero || owner == dragOwner) ? owner : IntPtr.Zero;
+
+	private bool _closed;
+
+	private void Close()
+	{
+		if (_closed)
+		{
+			return;
+		}
+		_closed = true;
 		foreach (var window in _windows)
 		{
 			_ = XDestroyWindow(Display, window);
 		}
 		_ = XCloseDisplay(Display);
 		Marshal.FreeHGlobal(_event);
+	}
+
+	private async Task SettleAsync(int ms)
+	{
+		var until = Environment.TickCount64 + ms;
+		do
+		{
+			Pump();
+			Target?.FailPendingDrop();
+			await Task.Delay(10);
+		}
+		while (Environment.TickCount64 < until);
+	}
+
+	// Pumps for a while, failing a drop the target got but has not finished.
+	private void Settle(int ms)
+	{
+		var until = Environment.TickCount64 + ms;
+		do
+		{
+			Pump();
+			Target?.FailPendingDrop();
+			System.Threading.Thread.Sleep(10);
+		}
+		while (Environment.TickCount64 < until);
 	}
 
 	internal IntPtr[] ReadAtoms(IntPtr window, string property, string type)
@@ -605,7 +727,27 @@ internal sealed class X11XdndPeer : IDisposable
 		public bool Dropped { get; private set; }
 		public string? Text { get; private set; }
 		public bool SentFinished { get; private set; }
+		/// <summary>How many XdndFinished the target sent: exactly one per drop.</summary>
+		public int FinishedCount { get; private set; }
 		public long LastPositionTick { get; private set; }
+		/// <summary>The action each XdndPosition requested, as an atom name.</summary>
+		public List<string> RequestedActions { get; } = new();
+		/// <summary>
+		/// After reading the data, asks for TARGETS. When it lists DELETE (or with <see cref="AskDeleteAnyway"/>), converts
+		/// XdndSelection to DELETE and finishes with its outcome: success only when it was confirmed. When DELETE is not
+		/// listed, finishes successfully: the target keeps a copy.
+		/// </summary>
+		public bool RequireDelete { get; set; }
+		public bool Deleted { get; private set; }
+		/// <summary>Whether TARGETS listed DELETE after the drop.</summary>
+		public bool DeleteAdvertised { get; private set; }
+		/// <summary>The type and size of the DELETE reply: ICCCM wants an empty NULL property.</summary>
+		public (string Type, int Length)? DeleteReply { get; private set; }
+		/// <summary>With <see cref="RequireDelete"/>, converts DELETE even when TARGETS does not list it.</summary>
+		public bool AskDeleteAnyway { get; set; }
+		/// <summary>Sent as the action of XdndFinished instead of the status action, for example an unknown atom.</summary>
+		public string? FinishAction { get; set; }
+		private IntPtr _dropTime;
 
 		internal void OnMessage(string message, IntPtr[] data)
 		{
@@ -619,6 +761,7 @@ internal sealed class X11XdndPeer : IDisposable
 					Positions++;
 					_source = data[0];
 					LastPositionTick = Environment.TickCount64;
+					RequestedActions.Add(peer.AtomName(data[4]));
 					if (mode == TargetMode.Accept)
 					{
 						SendStatus(accept: true);
@@ -635,6 +778,7 @@ internal sealed class X11XdndPeer : IDisposable
 					Dropped = true;
 					_source = data[0];
 					_reading = true;
+					_dropTime = data[2];
 					peer.ConvertSelection(peer.Atom("XdndSelection"), peer.Atom("UTF8_STRING"), peer.Atom("_PEER_DROP"), Window, data[2]);
 					break;
 			}
@@ -647,8 +791,33 @@ internal sealed class X11XdndPeer : IDisposable
 			=> peer.SendClientMessage(_source, "XdndStatus", Window, (IntPtr)(accept ? 3 : 2), IntPtr.Zero, IntPtr.Zero,
 				accept ? peer.Atom(action) : IntPtr.Zero);
 
-		internal void OnSelectionNotify(IntPtr property)
+		internal void OnSelectionNotify(IntPtr target, IntPtr property)
 		{
+			if (target == peer.Atom("TARGETS") && RequireDelete)
+			{
+				var targets = property == IntPtr.Zero ? Array.Empty<IntPtr>() : peer.ReadAtoms(Window, "_PEER_TARGETS", "ATOM");
+				DeleteAdvertised = Array.IndexOf(targets, peer.Atom("DELETE")) >= 0;
+				if (DeleteAdvertised || AskDeleteAnyway)
+				{
+					peer.ConvertSelection(peer.Atom("XdndSelection"), peer.Atom("DELETE"), peer.Atom("_PEER_DELETE"), Window, _dropTime);
+				}
+				else
+				{
+					// No DELETE on offer: the data was taken, the source keeps its own.
+					SendFinished(true);
+				}
+				return;
+			}
+			if (target == peer.Atom("DELETE"))
+			{
+				Deleted = property != IntPtr.Zero;
+				if (Deleted && peer.TakeProperty(Window, property) is { } reply)
+				{
+					DeleteReply = (peer.AtomName(reply.Type), reply.Data.Length);
+				}
+				SendFinished(Deleted);
+				return;
+			}
 			if (!_reading)
 			{
 				return;
@@ -694,8 +863,32 @@ internal sealed class X11XdndPeer : IDisposable
 		{
 			_reading = false;
 			Text = text;
-			var accepted = text is not null;
-			peer.SendClientMessage(_source, "XdndFinished", Window, (IntPtr)(accepted ? 1 : 0), accepted ? peer.Atom(action) : IntPtr.Zero);
+			if (text is not null && RequireDelete)
+			{
+				// A careful target checks that the source supports DELETE first.
+				peer.ConvertSelection(peer.Atom("XdndSelection"), peer.Atom("TARGETS"), peer.Atom("_PEER_TARGETS"), Window, _dropTime);
+				return;
+			}
+			SendFinished(text is not null);
+		}
+
+		internal void FailPendingDrop()
+		{
+			if (Dropped && !SentFinished && _source != IntPtr.Zero)
+			{
+				SendFinished(false);
+			}
+		}
+
+		private void SendFinished(bool accepted)
+		{
+			// A drop failed by the cleanup may still get its data or a TARGETS reply later: it is finished already.
+			if (SentFinished)
+			{
+				return;
+			}
+			FinishedCount++;
+			peer.SendClientMessage(_source, "XdndFinished", Window, (IntPtr)(accepted ? 1 : 0), accepted ? peer.Atom(FinishAction ?? action) : IntPtr.Zero);
 			SentFinished = true;
 		}
 	}
