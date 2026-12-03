@@ -164,6 +164,7 @@ The following environment variables override these settings for diagnostics:
 |----------|--------|--------|
 | `UNO_SKIA_TEXT_RGBA` | `rgb`, `bgr`, `vrgb`, `vbgr`, `none` | Replaces fontconfig's `rgba` and the desktop environment's preference. `none` turns LCD text off. Any other value cannot turn LCD text on unless the display reports the same layout. |
 | `UNO_SKIA_TEXT_HINTING` | `none`, `slight`, `normal`, `full` | Replaces fontconfig's hinting. |
+| `UNO_SKIA_TEXT_GAMMA` | `uniform` (or `linear`) | Applies Skia's mid-grey coverage correction to all antialiased text, grayscale and LCD, instead of a correction that depends on the text colour's luminance. Dark text then looks closer to Qt and Cairo. |
 
 ## .NET Native AOT support
 
