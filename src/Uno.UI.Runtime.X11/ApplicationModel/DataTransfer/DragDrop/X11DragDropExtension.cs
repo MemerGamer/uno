@@ -506,7 +506,33 @@ internal class X11DragDropExtension : IDragDropExtension
 		}
 	}
 
-	public bool StartNativeDrag(CoreDragInfo info, Action<DataPackageOperation> onCompleted) => false;
+	public bool StartsNativeDragImmediately => true;
+
+	public bool StartNativeDrag(CoreDragInfo info, Action<DataPackageOperation> onCompleted)
+	{
+		// Drags from other apps use ids of unknown pointers (bit 63 set): only a mouse drag of this app goes native.
+		if (info.SourceId < 0 || (Windows.Devices.Input.PointerDeviceType)(info.SourceId >> 32) != Windows.Devices.Input.PointerDeviceType.Mouse
+			|| _host.PointerSource is null || _host.Closed.IsCompleted)
+		{
+			return false;
+		}
+		var formats = X11DragFormats.GetDragMimeTypes(info.Data);
+		if (formats.Count == 0)
+		{
+			return false;
+		}
+		uint button;
+		using (X11Helper.XLock(_host.TopX11Window.Display))
+		{
+			if (!X11Helper.XQueryPointer(_host.TopX11Window.Display, _host.TopX11Window.Window,
+				out _, out _, out _, out _, out _, out _, out var mask) || (button = X11DragActions.ChooseButton(mask)) == 0)
+			{
+				return false;
+			}
+		}
+		var scale = ((IXamlRootHost)_host).RootElement?.XamlRoot?.RasterizationScale ?? 1;
+		return X11DragSource.Instance.TryStart(_host, _coreDragDropManager, info, formats, scale, button, onCompleted);
+	}
 
 	private readonly struct DragEventSource : IDragEventSource
 	{
