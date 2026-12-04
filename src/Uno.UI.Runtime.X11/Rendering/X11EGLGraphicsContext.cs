@@ -28,8 +28,11 @@ internal sealed unsafe class X11EGLGraphicsContext : ISwapChain, IGLDeviceContex
 	// frame yet or the bounds are empty, and swapping then shows an uninitialised back buffer.
 	private bool _frameAcquired;
 
-	public X11EGLGraphicsContext(X11Window x11Window)
+	private readonly Func<DisplaySubpixelOrder> _getSubpixelOrder;
+
+	public X11EGLGraphicsContext(X11Window x11Window, Func<DisplaySubpixelOrder> getSubpixelOrder)
 	{
+		_getSubpixelOrder = getSubpixelOrder;
 		_x11Window = x11Window;
 
 		_eglDisplay = EglHelper.EglGetDisplay(x11Window.Display);
@@ -66,6 +69,12 @@ internal sealed unsafe class X11EGLGraphicsContext : ISwapChain, IGLDeviceContex
 			// Single-sampled: Skia's coverage AA does not need the window's multisampling, and a multisampled
 			// attachment would need resolving before the blit.
 			_target = new X11EGLRenderTarget(width, height, retained ? 0 : _samples, retained ? _retained.StencilBits : _stencil, id);
+		}
+		var order = _getSubpixelOrder();
+		if (_target.SubpixelOrder != order)
+		{
+			_target.SubpixelOrder = order;
+			_contentsPreserved = false;
 		}
 		_frameAcquired = true;
 		return _target;
@@ -115,8 +124,9 @@ internal sealed unsafe class X11EGLGraphicsContext : ISwapChain, IGLDeviceContex
 		}
 	}
 
-	private sealed class X11EGLRenderTarget(int width, int height, int sampleCount, int stencilBits, uint framebufferId) : IGLRenderTarget
+	private sealed class X11EGLRenderTarget(int width, int height, int sampleCount, int stencilBits, uint framebufferId) : IGLRenderTarget, ISubpixelRenderTarget
 	{
+		public DisplaySubpixelOrder SubpixelOrder { get; set; }
 		public uint FramebufferId => framebufferId;
 		public int SampleCount => sampleCount;
 		public int StencilBits => stencilBits;

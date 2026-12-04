@@ -34,8 +34,23 @@ internal sealed class SkiaPresentSession : SkiaDrawingSession, IPresentSession
 		// An opaque color type has no alpha channel to premultiply into; pairing it with Premul is invalid in Skia.
 		var alphaType = colorType == SKColorType.Rgb888x ? SKAlphaType.Opaque : SKAlphaType.Premul;
 		var info = new SKImageInfo(target.Width, target.Height, colorType, alphaType);
-		return new SkiaPresentSession(SKSurface.Create(info, target.Pixels, target.RowBytes), flushContext: null, ownsSurface: true, factory);
+		var geometry = GetPixelGeometry(GetSubpixelOrder(target));
+		using var properties = geometry == SKPixelGeometry.Unknown ? null : new SKSurfaceProperties(geometry);
+		var surface = SKSurface.Create(info, target.Pixels, target.RowBytes, null, null, properties);
+		return new SkiaPresentSession(surface, flushContext: null, ownsSurface: true, factory);
 	}
+
+	internal static DisplaySubpixelOrder GetSubpixelOrder(IRenderTarget target)
+		=> target is ISubpixelRenderTarget subpixel ? subpixel.SubpixelOrder : DisplaySubpixelOrder.Unknown;
+
+	internal static SKPixelGeometry GetPixelGeometry(DisplaySubpixelOrder order) => order switch
+	{
+		DisplaySubpixelOrder.HorizontalRgb => SKPixelGeometry.RgbHorizontal,
+		DisplaySubpixelOrder.HorizontalBgr => SKPixelGeometry.BgrHorizontal,
+		DisplaySubpixelOrder.VerticalRgb => SKPixelGeometry.RgbVertical,
+		DisplaySubpixelOrder.VerticalBgr => SKPixelGeometry.BgrVertical,
+		_ => SKPixelGeometry.Unknown,
+	};
 
 	/// <summary>Wraps a per-frame GPU-texture SKSurface (e.g. Metal) the session owns; present flushes+submits the GRContext.</summary>
 	public static SkiaPresentSession ForGpuTexture(SKSurface ownedSurface, GRContext flushContext, IDrawingFactory factory)

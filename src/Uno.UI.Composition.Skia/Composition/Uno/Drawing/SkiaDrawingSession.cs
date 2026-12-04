@@ -14,7 +14,7 @@ namespace Uno.UI.Composition.Drawing;
 /// <summary>SkiaSharp-backed <see cref="IDrawingSession"/> wrapping an <see cref="SKCanvas"/>. Recordings
 /// (<see cref="SkiaCommandRecorder"/>) produce an SKPicture <see cref="SkiaRenderRecord"/> that replays back into
 /// one of these sessions via <see cref="SkiaRenderRecord.Replay"/>.</summary>
-internal class SkiaDrawingSession : IDrawingSession
+internal class SkiaDrawingSession : IDrawingSession, IGrayscaleTextSession
 {
 	// Reused per drawing thread to avoid allocating a native SKPaint per draw. Each Build*Paint resets and
 	// fully reconfigures it from the verb's arguments, so no state leaks between draws.
@@ -198,14 +198,35 @@ internal class SkiaDrawingSession : IDrawingSession
 			return;
 		}
 
+		// Skia's raster LCD path keeps subpixel coverage for rotated, skewed or mirrored glyphs, which produces colour
+		// fringes. The canvas matrix covers what is drawn straight onto a target; recorded content learns its
+		// replay transform from GrayscaleText. Effect paints are kept grayscale too, conservatively.
+		var nativeFont = font.NativeFont.Edging == SKFontEdging.SubpixelAntialias
+			&& (GrayscaleText || !AllowsLcd(_canvas.TotalMatrix, paint))
+			? font.GrayscaleFont
+			: font.NativeFont;
 		var builder = _textBlobBuilder ??= new SKTextBlobBuilder();
-		builder.AddPositionedRun(glyphs, font.NativeFont, MemoryMarshal.Cast<Vector2, SKPoint>(positions));
+		builder.AddPositionedRun(glyphs, nativeFont, MemoryMarshal.Cast<Vector2, SKPoint>(positions));
 		using var blob = builder.Build();
 		if (blob is not null)
 		{
 			_canvas.DrawText(blob, 0, baselineY, paint);
 		}
 	}
+
+	// LCD coverage is only correct for an axis-aligned, unskewed, positively scaled glyph drawn with a plain source-over
+	// colour paint.
+	internal static bool AllowsLcd(SKMatrix matrix, SKPaint paint)
+		=> paint.Shader is null && paint.ColorFilter is null && paint.MaskFilter is null
+			&& paint.ImageFilter is null && paint.BlendMode == SKBlendMode.SrcOver
+			&& AllowsLcd(matrix);
+
+	internal static bool AllowsLcd(SKMatrix matrix)
+		=> matrix.SkewX == 0 && matrix.SkewY == 0 && matrix.Persp0 == 0 && matrix.Persp1 == 0 && matrix.Persp2 == 1
+			&& matrix.ScaleX > 0 && matrix.ScaleY > 0 && float.IsFinite(matrix.ScaleX) && float.IsFinite(matrix.ScaleY);
+
+	/// <summary>Draws subpixel-antialiased fonts with grayscale coverage; set by a visual whose transform needs it.</summary>
+	public bool GrayscaleText { get; set; }
 
 	public void DrawPaths(ReadOnlySpan<PathInstance> instances, Color color)
 	{

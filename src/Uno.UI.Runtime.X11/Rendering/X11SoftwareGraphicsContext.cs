@@ -26,8 +26,11 @@ internal sealed class X11SoftwareGraphicsContext : ISwapChain
 	private int _height;
 	private X11SoftwareRenderTarget? _target;
 
-	public X11SoftwareGraphicsContext(X11Window window)
+	private readonly Func<DisplaySubpixelOrder> _getSubpixelOrder;
+
+	public X11SoftwareGraphicsContext(X11Window window, Func<DisplaySubpixelOrder> getSubpixelOrder)
 	{
+		_getSubpixelOrder = getSubpixelOrder;
 		_display = window.Display;
 		_window = window.Window;
 
@@ -42,19 +45,26 @@ internal sealed class X11SoftwareGraphicsContext : ISwapChain
 
 	// Reuses one persistent CPU buffer across frames (reallocated only on resize), so the compositor can repaint
 	// only the damaged region.
-	public bool PreservesContents => true;
+	public bool PreservesContents { get; private set; }
 
 	public IRenderTarget AcquireRenderTarget(int width, int height)
 	{
 		width = Math.Max(1, width);
 		height = Math.Max(1, height);
 
-		if (_target is null || width != _width || height != _height)
+		PreservesContents = _target is not null && width == _width && height == _height;
+		if (!PreservesContents)
 		{
 			Reallocate(width, height);
 			_target = new X11SoftwareRenderTarget(_buffer, _width * 4, _width, _height);
 		}
 
+		var order = _getSubpixelOrder();
+		if (_target!.SubpixelOrder != order)
+		{
+			_target.SubpixelOrder = order;
+			PreservesContents = false;
+		}
 		return _target;
 	}
 
@@ -107,8 +117,9 @@ internal sealed class X11SoftwareGraphicsContext : ISwapChain
 		DestroyImage();
 	}
 
-	private sealed class X11SoftwareRenderTarget(nint pixels, int rowBytes, int width, int height) : ISoftwareRenderTarget
+	private sealed class X11SoftwareRenderTarget(nint pixels, int rowBytes, int width, int height) : ISoftwareRenderTarget, ISubpixelRenderTarget
 	{
+		public DisplaySubpixelOrder SubpixelOrder { get; set; }
 		public nint Pixels => pixels;
 		public int RowBytes => rowBytes;
 		public int Width => width;

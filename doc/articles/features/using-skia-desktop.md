@@ -135,6 +135,36 @@ The X11 support uses DBus for various interactions with the system, such as file
 
 System appearance settings are read from the [XDG desktop portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Settings.html) (`org.freedesktop.portal.Settings`) over the session bus: the light or dark theme, the high contrast mode, the text scaling factor and the [system accent color](windows-ui-viewmanagement.md#system-accent-color). The portal is normally installed and started by the desktop environment (`xdg-desktop-portal` plus a backend such as `xdg-desktop-portal-gnome` or `xdg-desktop-portal-kde`). Each setting needs a backend that exposes it; the accent color requires version 2 of the Settings portal with the `accent-color` key, available on GNOME 47+ and KDE Plasma 6. When the session bus, the portal or the backend is not available, Uno Platform logs the failure and falls back to the defaults (light theme, default blue accent).
 
+## Linux desktop font settings
+
+By default, Skia renders text on Linux with grayscale antialiasing and its own hinting. To follow the desktop's font settings instead, enable them on the Linux hosts:
+
+```csharp
+.UseWayland(b => b.UseDesktopFontSettings(true))
+.UseX11(b => b.UseDesktopFontSettings(true))
+```
+
+When enabled, Uno reads fontconfig's default `antialias`, `hinting`, `hintstyle`, `autohint` and `rgba` settings once at startup, through `libfontconfig.so.1`. If fontconfig isn't available, the default Skia settings are kept.
+
+LCD (subpixel) antialiasing is used only where the display server reports the panel's subpixel layout. On Wayland, every output the window is on must report the same layout through `wl_output`, without a transform, and the window's buffer scale must equal the output scale. On X11, RandR 1.3 or later must report the same layout for every output under the window, and the window must lie within one CRTC that isn't rotated, scaled, transformed or panned. The window background must also be opaque. Otherwise, text is rendered in grayscale. LCD text is also disabled if fontconfig's `rgba` is `none`, if antialiasing is off, or if fontconfig's `rgba` differs from the layout the display reports.
+
+A few cases always render grayscale text, even when the display reports a layout:
+
+- the Vulkan renderer, which doesn't pass the layout to Skia;
+- text that is rotated, skewed or mirrored, or drawn with a brush other than a solid color or with a non-normal blend mode.
+- text inside a rotated, skewed or mirrored element, even where a nested transform turns it back upright.
+
+A `RedirectVisual` or a `CompositionVisualSurface` reuses its source's recorded content, which follows the source's own transform: if only the redirect is rotated, its text can keep LCD coverage and show colour fringes.
+
+Only fontconfig is read. Settings that a desktop keeps elsewhere, such as GNOME's `org.gnome.desktop.interface` keys in GSettings, are not applied unless fontconfig mirrors them.
+
+The following environment variables override fontconfig for diagnostics:
+
+| Variable | Values | Effect |
+|----------|--------|--------|
+| `UNO_SKIA_TEXT_RGBA` | `rgb`, `bgr`, `vrgb`, `vbgr`, `none` | Replaces fontconfig's `rgba`. `none` turns LCD text off. Any other value cannot turn LCD text on unless the display reports the same layout. |
+| `UNO_SKIA_TEXT_HINTING` | `none`, `slight`, `normal`, `full` | Replaces fontconfig's hinting. |
+
 ## .NET Native AOT support
 
 Building an Uno Platform Skia Desktop app with .NET (7+) Native AOT requires Uno Platform 4.7 (or later).

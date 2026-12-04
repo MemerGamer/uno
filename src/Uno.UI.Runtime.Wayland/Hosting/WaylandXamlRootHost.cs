@@ -1,6 +1,8 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
@@ -157,6 +159,34 @@ internal sealed class WaylandXamlRootHost : IXamlRootHost, IWaylandFrameGate, IW
 		}
 	}
 
+	private WaylandOutputGeometry.Output[] _textOutputs = Array.Empty<WaylandOutputGeometry.Output>();
+
+	// Called on the dispatch thread whenever the surface enters or leaves an output; read on the render thread.
+	internal void PublishTextOutputs(IReadOnlyList<WaylandOutputInfo> outputs)
+	{
+		var geometry = new WaylandOutputGeometry.Output[outputs.Count];
+		for (var i = 0; i < geometry.Length; i++)
+		{
+			geometry[i] = new(outputs[i].Subpixel, outputs[i].Transform, outputs[i].Scale);
+		}
+		Volatile.Write(ref _textOutputs, geometry);
+		if (LinuxFontRenderingSettings.Enabled)
+		{
+			InvalidateRender();
+		}
+	}
+
+	private DisplaySubpixelOrder GetTextSubpixelOrder()
+	{
+		if (!LinuxFontRenderingSettings.Enabled || BackgroundColor is not { A: 255 } || _renderer is not { } renderer)
+		{
+			return DisplaySubpixelOrder.Unknown;
+		}
+
+		var display = WaylandOutputGeometry.Resolve(Volatile.Read(ref _textOutputs), renderer.Scale.EffectiveScale);
+		return LinuxTextGeometry.Apply(display, LinuxFontRenderingSettings.Current);
+	}
+
 	public void InvalidateRender()
 	{
 		if (!_disposed)
@@ -208,7 +238,7 @@ internal sealed class WaylandXamlRootHost : IXamlRootHost, IWaylandFrameGate, IW
 			case GraphicsContextKind.OpenGLES:
 				try
 				{
-					return new WaylandEglGraphicsContext(_connection.Display.NativeHandle, _surface, PrepareCommit);
+					return new WaylandEglGraphicsContext(_connection.Display.NativeHandle, _surface, PrepareCommit, GetTextSubpixelOrder);
 				}
 				catch (Exception error) when (error is InvalidOperationException or NotSupportedException or DllNotFoundException or EntryPointNotFoundException)
 				{
@@ -220,7 +250,7 @@ internal sealed class WaylandXamlRootHost : IXamlRootHost, IWaylandFrameGate, IW
 				}
 
 			case GraphicsContextKind.Software:
-				return new WaylandSoftwareGraphicsContext(_surface, _connection.Shm, _renderThread.Post, PrepareCommit);
+				return new WaylandSoftwareGraphicsContext(_surface, _connection.Shm, _renderThread.Post, PrepareCommit, GetTextSubpixelOrder);
 
 			default:
 				return null;
