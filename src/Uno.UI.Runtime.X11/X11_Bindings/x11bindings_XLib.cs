@@ -249,6 +249,12 @@ namespace Uno.UI.Runtime.X11
 		public static partial IntPtr XGetSelectionOwner(IntPtr display, IntPtr selection);
 
 		[LibraryImport(libX11)]
+		public static partial int XGrabServer(IntPtr display);
+
+		[LibraryImport(libX11)]
+		public static partial int XUngrabServer(IntPtr display);
+
+		[LibraryImport(libX11)]
 		public static partial int XSetSelectionOwner(IntPtr display, IntPtr selection, IntPtr owner, IntPtr time);
 
 		[LibraryImport(libX11)]

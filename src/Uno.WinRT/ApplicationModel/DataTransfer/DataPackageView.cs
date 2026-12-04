@@ -36,7 +36,7 @@ namespace Windows.ApplicationModel.DataTransfer
 
 		public DataPackagePropertySetView Properties { get; }
 
-		public DataPackageOperation RequestedOperation { get; }
+		public DataPackageOperation RequestedOperation { get; internal set; }
 
 		public IReadOnlyList<string> AvailableFormats => _data.Keys.Where(k => !k.StartsWith(DataPackage.UnoPrivateDataPrefix, StringComparison.Ordinal)).ToArray();
 
