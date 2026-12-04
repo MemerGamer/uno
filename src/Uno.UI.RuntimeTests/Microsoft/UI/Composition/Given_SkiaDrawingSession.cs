@@ -73,6 +73,51 @@ public class Given_SkiaDrawingSession
 		Assert.IsFalse(SkiaDrawingSession.AllowsLcd(SKMatrix.Identity, shaded));
 	}
 
+	[TestMethod]
+	[DataRow("uniform", true)]
+	[DataRow(" Uniform ", true)]
+	[DataRow("linear", true)] // the first name, kept as an alias
+	[DataRow("skia", false)]
+	[DataRow(null, false)]
+	public void When_Parsing_The_Text_Gamma(string? value, bool uniform)
+		=> Assert.AreEqual(uniform, LinuxFontRenderingSettings.IsUniformGamma(value));
+
+	[TestMethod]
+	public void When_Uniform_Coverage_Is_Off_Then_The_Paint_Is_Kept()
+	{
+		using var paint = new SKPaint { Color = SKColors.Black, IsAntialias = true };
+		Assert.AreSame(paint, SkiaDrawingSession.SelectTextPaint(paint, uniformCoverage: false));
+	}
+
+	[TestMethod]
+	public void When_Uniform_Coverage_Is_On_Then_All_Antialiased_Text_Uses_The_Neutral_Paint()
+	{
+		// The recorder doesn't know whether the target is LCD, so grayscale and LCD runs get the same paint.
+		using var paint = new SKPaint { Color = SKColors.Black, IsAntialias = true };
+		Assert.AreSame(SkiaDrawingSession.GetNeutralCoveragePaint(paint), SkiaDrawingSession.SelectTextPaint(paint, uniformCoverage: true));
+
+		using var aliased = new SKPaint { Color = SKColors.Black, IsAntialias = false };
+		Assert.AreSame(aliased, SkiaDrawingSession.SelectTextPaint(aliased, uniformCoverage: true));
+	}
+
+	[TestMethod]
+	public void When_Text_Paint_Uses_Neutral_Coverage()
+	{
+		using var paint = new SKPaint { Color = SKColors.Black.WithAlpha(128), IsAntialias = true };
+		var neutral = SkiaDrawingSession.GetNeutralCoveragePaint(paint);
+		Assert.IsNotNull(neutral);
+		Assert.IsNotNull(neutral.Shader);
+		Assert.AreEqual(paint.Color, neutral.Color);
+		Assert.IsNull(paint.Shader, "The caller's paint is not changed.");
+
+		var shader = neutral.Shader;
+		Assert.AreSame(neutral, SkiaDrawingSession.GetNeutralCoveragePaint(paint));
+		Assert.AreSame(shader, neutral.Shader, "The shader is reused for the same colour.");
+
+		using var effect = new SKPaint { Color = SKColors.Black, IsAntialias = true, BlendMode = SKBlendMode.Multiply };
+		Assert.IsNull(SkiaDrawingSession.GetNeutralCoveragePaint(effect));
+	}
+
 	private static void AssertRoundTrips(Matrix4x4 matrix)
 	{
 		using var surface = SKSurface.Create(new SKImageInfo(16, 16));

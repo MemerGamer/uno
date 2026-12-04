@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Media;
 using Uno.Foundation.Logging;
 using Uno.UI.Composition;
 using Uno.UI.Composition.Drawing;
+using Uno.UI.Runtime.Linux;
 using Uno.UI.Helpers;
 using Uno.UI.Hosting;
 using Uno.UI.Runtime.Wayland.Input;
@@ -78,6 +79,8 @@ internal sealed class WaylandXamlRootHost : IXamlRootHost, IWaylandFrameGate, IW
 				}
 			});
 			initialized.Task.GetAwaiter().GetResult();
+			// The desktop preference can arrive at any time, and its redraw request needs the render thread and renderer.
+			LinuxDesktopTextSettings.Start(InvalidateRender);
 
 			if (connection.Seat is { } wlSeat)
 			{
@@ -184,7 +187,7 @@ internal sealed class WaylandXamlRootHost : IXamlRootHost, IWaylandFrameGate, IW
 		}
 
 		var display = WaylandOutputGeometry.Resolve(Volatile.Read(ref _textOutputs), renderer.Scale.EffectiveScale);
-		return LinuxTextGeometry.Apply(display, LinuxFontRenderingSettings.Current);
+		return LinuxTextGeometry.Apply(display, LinuxFontRenderingSettings.Current, LinuxDesktopTextSettings.Current);
 	}
 
 	public void InvalidateRender()

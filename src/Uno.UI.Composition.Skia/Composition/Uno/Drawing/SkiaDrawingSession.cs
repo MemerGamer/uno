@@ -210,8 +210,59 @@ internal class SkiaDrawingSession : IDrawingSession, IGrayscaleTextSession
 		using var blob = builder.Build();
 		if (blob is not null)
 		{
-			_canvas.DrawText(blob, 0, baselineY, paint);
+			var uniformCoverage = nativeFont.Edging != SKFontEdging.Alias
+				&& LinuxFontRenderingSettings.Enabled && LinuxFontRenderingSettings.Current.UniformCoverage;
+			_canvas.DrawText(blob, 0, baselineY, SelectTextPaint(paint, uniformCoverage));
 		}
+	}
+
+	// A solid shader behind an identity colour filter hides the paint luminance from Skia's glyph gamma table, so glyph
+	// coverage is blended without luminance-dependent contrast, closer to what Qt and Cairo do with FreeType's.
+	// Opt-in (UNO_SKIA_TEXT_GAMMA=uniform). It applies to all antialiased text, grayscale included: a recording doesn't
+	// know whether its target draws LCD text, and upright and transformed text keep the same weight this way.
+	[ThreadStatic]
+	private static SKPaint? _neutralCoveragePaint;
+
+	[ThreadStatic]
+	private static SKColor _neutralCoverageColor;
+
+	private static SKColorFilter? _identityColorFilter;
+
+	internal static SKPaint SelectTextPaint(SKPaint paint, bool uniformCoverage)
+		=> uniformCoverage && GetNeutralCoveragePaint(paint) is { } neutral
+			? neutral
+			: paint;
+
+	// Reused per drawing thread; the shader is only rebuilt when the text colour changes.
+	internal static SKPaint? GetNeutralCoveragePaint(SKPaint paint)
+	{
+		if (!paint.IsAntialias || paint.Shader is not null || paint.ColorFilter is not null || paint.MaskFilter is not null
+			|| paint.ImageFilter is not null || paint.BlendMode != SKBlendMode.SrcOver)
+		{
+			return null;
+		}
+
+		var neutral = _neutralCoveragePaint ??= new SKPaint { IsAntialias = true };
+		var color = paint.Color;
+		if (neutral.Shader is null || _neutralCoverageColor != color)
+		{
+			var identity = _identityColorFilter ??= SKColorFilter.CreateColorMatrix(
+			[
+				1, 0, 0, 0, 0,
+				0, 1, 0, 0, 0,
+				0, 0, 1, 0, 0,
+				0, 0, 0, 1, 0,
+			]);
+			using var solid = SKShader.CreateColor(color.WithAlpha(255));
+			var previous = neutral.Shader;
+			neutral.Shader = solid.WithColorFilter(identity);
+			previous?.Dispose();
+			_neutralCoverageColor = color;
+		}
+		neutral.Color = color;
+		neutral.Style = paint.Style;
+		neutral.StrokeWidth = paint.StrokeWidth;
+		return neutral;
 	}
 
 	// LCD coverage is only correct for an axis-aligned, unskewed, positively scaled glyph drawn with a plain source-over

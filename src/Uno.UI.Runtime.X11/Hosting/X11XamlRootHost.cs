@@ -2,6 +2,7 @@
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using Uno.UI.Composition.Drawing;
+using Uno.UI.Runtime.Linux;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -131,6 +132,9 @@ internal partial class X11XamlRootHost : IXamlRootHost, IAccessibilityOwner
 		// requested, and before UpdateWindowPropertiesFromPackage: reading the DPI creates the DisplayInformation
 		// extension, whose UpdateDetails reports the screen refresh rate through UpdateRenderTimerFps.
 		_framePacer = CreateFramePacer();
+
+		// The desktop preference can arrive at any time, and its redraw request goes through the frame pacer.
+		LinuxDesktopTextSettings.Start(((IXamlRootHost)this).InvalidateRender);
 
 		_windowToHost[winUIWindow] = this;
 		XamlRootMap.Register(xamlRoot, this);
@@ -435,7 +439,7 @@ internal partial class X11XamlRootHost : IXamlRootHost, IAccessibilityOwner
 		{
 			_textGeometry = X11TextPixelGeometry.Read(TopX11Window);
 		}
-		return LinuxTextGeometry.Apply(_textGeometry, LinuxFontRenderingSettings.Current);
+		return LinuxTextGeometry.Apply(_textGeometry, LinuxFontRenderingSettings.Current, LinuxDesktopTextSettings.Current);
 	}
 
 	private void Initialize()

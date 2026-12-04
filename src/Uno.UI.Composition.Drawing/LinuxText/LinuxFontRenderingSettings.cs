@@ -33,12 +33,29 @@ internal sealed record LinuxFontRenderingSettings(bool Antialias, LinuxFontHinti
 		=> Enabled
 			? LazyInitializer.EnsureInitialized(ref _current, static () => FontConfig.ReadDefault().WithOverrides(
 				Environment.GetEnvironmentVariable("UNO_SKIA_TEXT_HINTING"),
-				Environment.GetEnvironmentVariable("UNO_SKIA_TEXT_RGBA")))
+				Environment.GetEnvironmentVariable("UNO_SKIA_TEXT_RGBA")) with
+			{
+				UniformCoverage = IsUniformGamma(Environment.GetEnvironmentVariable("UNO_SKIA_TEXT_GAMMA")),
+			})
 			: Unavailable;
 
 	internal bool HasFontConfig { get; init; } = true;
 
 	internal bool HintingOverridden { get; init; }
+
+	/// <summary>
+	/// UNO_SKIA_TEXT_GAMMA=uniform: blend glyph coverage with Skia's neutral mid-grey correction instead of its
+	/// luminance-dependent one. Not linear coverage: Skia still applies the correction it uses for a mid-grey colour.
+	/// </summary>
+	internal bool UniformCoverage { get; init; }
+
+	// "linear" is the value's first name, kept as an alias.
+	internal static bool IsUniformGamma(string? value)
+		=> value?.Trim() is { } trimmed
+			&& (trimmed.Equals("uniform", StringComparison.OrdinalIgnoreCase) || trimmed.Equals("linear", StringComparison.OrdinalIgnoreCase));
+
+	/// <summary>UNO_SKIA_TEXT_RGBA set the preference: the desktop environment's one is then ignored.</summary>
+	internal bool RgbaOverridden { get; init; }
 
 	/// <summary>The user explicitly asked for no subpixel rendering (fontconfig rgba=none or UNO_SKIA_TEXT_RGBA=none).</summary>
 	internal bool ExplicitNone { get; init; }
@@ -67,7 +84,7 @@ internal sealed record LinuxFontRenderingSettings(bool Antialias, LinuxFontHinti
 		var settings = this;
 		if (LinuxTextGeometry.TryParse(rgba, out var order, out var explicitNone))
 		{
-			settings = settings with { PixelGeometry = order, ExplicitNone = explicitNone };
+			settings = settings with { PixelGeometry = order, ExplicitNone = explicitNone, RgbaOverridden = true };
 		}
 
 		LinuxFontHinting? parsedHinting = hinting?.Trim().ToLowerInvariant() switch
