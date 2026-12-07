@@ -254,7 +254,7 @@ namespace Microsoft.UI.Xaml.Controls.Primitives
 			set => _disableRaiseSelectionChanged = value;
 		}
 
-		private void UpdateSelectedValue()
+		internal void UpdateSelectedValue()
 		{
 			if (!SelectedValuePath.IsNullOrEmpty())
 			{
