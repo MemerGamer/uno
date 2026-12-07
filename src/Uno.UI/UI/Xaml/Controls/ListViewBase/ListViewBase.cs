@@ -47,6 +47,13 @@ namespace Microsoft.UI.Xaml.Controls
 		private bool _modifyingSelectionInternally;
 
 		/// <summary>
+		/// Set around the single SelectionChanged raised by bulk range operations, whose realized
+		/// containers were already updated. Consumed by <see cref="OnSelectionChanged"/> so it does not
+		/// replay each added/removed item against the containers.
+		/// </summary>
+		private bool _suppressContainerUpdateOnSelectionChanged;
+
+		/// <summary>
 		/// Whether an incremental data loading request is currently under way.
 		/// </summary>
 		private bool _isIncrementalLoadingInFlight;
@@ -348,7 +355,12 @@ namespace Microsoft.UI.Xaml.Controls
 
 				OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
 				OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
-				OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Add, items, startingIndex));
+				// There is no NotifyCollectionChangedEventArgs overload taking IList<object>. Cast to the
+				// non-generic IList so the (action, changedItems, startingIndex) overload is selected;
+				// passing the list as object would match (action, changedItem, index) instead and the
+				// whole batch would surface as a single element in NewItems[0]. The list is always a
+				// List<object> built by the bulk selection path, which implements both interfaces.
+				OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Add, (System.Collections.IList)items, startingIndex));
 			}
 
 			/// <summary>
@@ -362,14 +374,26 @@ namespace Microsoft.UI.Xaml.Controls
 				}
 
 				CheckReentrancy();
-				foreach (var item in items)
+				// Single pass over the backing list: Items.Remove in a loop is O(n²) once large ranges
+				// are deselected. All occurrences of a listed item are removed; the bulk selection path
+				// never lists an item twice.
+				var toRemove = new HashSet<object>(items);
+				if (Items is List<object> backingList)
 				{
-					Items.Remove(item);
+					backingList.RemoveAll(toRemove.Contains);
+				}
+				else
+				{
+					foreach (var item in items)
+					{
+						Items.Remove(item);
+					}
 				}
 
 				OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
 				OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
-				OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Remove, items, -1));
+				// Cast to non-generic IList for the (action, changedItems, index) overload, as in AddRange.
+				OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Remove, (System.Collections.IList)items, -1));
 			}
 		}
 
@@ -404,8 +428,15 @@ namespace Microsoft.UI.Xaml.Controls
 		/// </remarks>
 		public void SelectAll()
 		{
+			// Check the mode before enumerating the source: on WinUI SelectAll throws in Single and None modes.
+			if (SelectionMode is not (ListViewSelectionMode.Multiple or ListViewSelectionMode.Extended))
+			{
+				throw new InvalidOperationException(
+					$"{nameof(SelectAll)} must only be called when SelectionMode is Multiple or Extended.");
+			}
+
 			var items = GetItems();
-			var itemCount = items?.Cast<object>().Count() ?? 0;
+			var itemCount = GetItemsCount(items);
 
 			SelectRange(new ItemIndexRange(0, (uint)itemCount));
 		}
@@ -439,10 +470,24 @@ namespace Microsoft.UI.Xaml.Controls
 				throw new ArgumentNullException(nameof(itemIndexRange));
 			}
 
-			if (select && SelectionMode is not (ListViewSelectionMode.Multiple or ListViewSelectionMode.Extended))
+			if (select)
 			{
-				throw new InvalidOperationException(
-					$"{nameof(SelectRange)} and {nameof(SelectAll)} must only be called when SelectionMode is Multiple or Extended.");
+				if (SelectionMode is not (ListViewSelectionMode.Multiple or ListViewSelectionMode.Extended))
+				{
+					throw new InvalidOperationException(
+						$"{nameof(SelectRange)} and {nameof(SelectAll)} must only be called when SelectionMode is Multiple or Extended.");
+				}
+			}
+			else if (SelectionMode == ListViewSelectionMode.None)
+			{
+				// In None mode there is no selection to deselect.
+				return;
+			}
+
+			if (itemIndexRange.Length == 0)
+			{
+				// An empty range selects or deselects nothing, in any mode.
+				return;
 			}
 
 			if (DataSourceAsSelectionInfo is { })
@@ -453,11 +498,6 @@ namespace Microsoft.UI.Xaml.Controls
 				return;
 			}
 
-			if (select && itemIndexRange.Length == 0)
-			{
-				return;
-			}
-
 			var items = GetItems();
 			if (items == null)
 			{
@@ -465,10 +505,27 @@ namespace Microsoft.UI.Xaml.Controls
 			}
 
 			// The range is resolved in a single pass over the source; out-of-source bounds are ignored.
-			var firstIndex = Math.Max(0, itemIndexRange.FirstIndex);
-			var lastIndex = itemIndexRange.FirstIndex + (int)itemIndexRange.Length - 1;
+			// firstIndex/lastIndex are computed in long: Length can be close to uint.MaxValue, so
+			// FirstIndex + Length - 1 can exceed int.MaxValue, and (int)Length would overflow.
+			var firstIndex = (long)Math.Max(0, itemIndexRange.FirstIndex);
+			var lastIndex = Math.Min((long)itemIndexRange.FirstIndex + itemIndexRange.Length - 1, (long)GetItemsCount(items) - 1);
+			if (firstIndex > lastIndex)
+			{
+				// After clamping, the range does not cover any item of the source.
+				return;
+			}
+
+			if (!select && SelectionMode == ListViewSelectionMode.Single)
+			{
+				// In Single mode the selected index decides, not item equality: a duplicate-equal item
+				// inside the range must not clear a selection held at an index outside of it.
+				DeselectRangeInSingleMode(firstIndex, lastIndex);
+				return;
+			}
 
 			var currentSelection = new HashSet<object>(SelectedItems);
+			var addedItems = new HashSet<object>();
+			var removedItems = new HashSet<object>();
 			var additions = new List<object>();
 			var removals = new List<object>();
 			var newSelectedIndex = -1;
@@ -477,14 +534,19 @@ namespace Microsoft.UI.Xaml.Controls
 			var index = 0;
 			foreach (var item in items)
 			{
-				var wasSelected = currentSelection.Remove(item);
+				var inRange = index >= firstIndex && index <= lastIndex;
+				var wasSelected = currentSelection.Contains(item);
 				var isSelected = select
-					? index >= firstIndex && index <= lastIndex
-					: wasSelected && !(index >= firstIndex && index <= lastIndex);
+					// Additive: items already selected keep their selection even outside the range.
+					? wasSelected || inRange
+					: wasSelected && !inRange;
 
 				if (isSelected)
 				{
-					if (!wasSelected)
+					// currentSelection tracks the running selection so duplicate-equal items in the source
+					// are reported at most once; the pre-operation set is never mutated by Remove.
+					currentSelection.Add(item);
+					if (!wasSelected && addedItems.Add(item))
 					{
 						additions.Add(item);
 					}
@@ -495,9 +557,13 @@ namespace Microsoft.UI.Xaml.Controls
 						newSelectedItem = item;
 					}
 				}
-				else if (wasSelected)
+				else
 				{
-					removals.Add(item);
+					currentSelection.Remove(item);
+					if (wasSelected && removedItems.Add(item))
+					{
+						removals.Add(item);
+					}
 				}
 
 				index++;
@@ -540,8 +606,83 @@ namespace Microsoft.UI.Xaml.Controls
 				_isUpdatingSelection = false;
 			}
 
-			InvokeSelectionChanged(removals.ToObjectArray(), additions.ToObjectArray());
+			// The bulk event carries the full payload and UpdateRealizedContainersSelection above already
+			// covered every realized container; suppress the per-item container replay in
+			// OnSelectionChanged, which is O(n²) for large ranges and wrong for duplicate-equal items.
+			// The flag is consumed (and cleared) by OnSelectionChanged, so re-entrant SelectionChanged
+			// raised from user handlers during this event still updates containers normally.
+			_suppressContainerUpdateOnSelectionChanged = true;
+			try
+			{
+				InvokeSelectionChanged(removals.ToObjectArray(), additions.ToObjectArray());
+			}
+			finally
+			{
+				_suppressContainerUpdateOnSelectionChanged = false;
+			}
 		}
+
+		/// <summary>
+		/// Deselects the current single selection when <see cref="SelectedIndex"/> lies within the
+		/// deselected range; otherwise a no-op. The selected index decides, not item equality.
+		/// </summary>
+		private void DeselectRangeInSingleMode(long firstIndex, long lastIndex)
+		{
+			var selectedIndex = SelectedIndex;
+			if (selectedIndex < firstIndex || selectedIndex > lastIndex)
+			{
+				return;
+			}
+
+			var removedItem = SelectedItem;
+			if (removedItem is null)
+			{
+				// Nothing (or a null item, which Single-mode selection does not track in SelectedItems) is selected.
+				return;
+			}
+
+			try
+			{
+				_modifyingSelectionInternally = true;
+				_isUpdatingSelection = true;
+
+				((SelectedItemsCollection)SelectedItems).RemoveRange(new[] { removedItem });
+
+				SelectedItem = null;
+				SelectedIndex = -1;
+
+				UpdateSelectedValue();
+
+				UpdateRealizedContainersSelection();
+			}
+			finally
+			{
+				_modifyingSelectionInternally = false;
+				_isUpdatingSelection = false;
+			}
+
+			// Same as in SelectRangeImpl: containers were updated above.
+			_suppressContainerUpdateOnSelectionChanged = true;
+			try
+			{
+				InvokeSelectionChanged(new[] { removedItem }, Array.Empty<object>());
+			}
+			finally
+			{
+				_suppressContainerUpdateOnSelectionChanged = false;
+			}
+		}
+
+		/// <summary>
+		/// Counts the items of the source, preferring the O(1) <see cref="ICollection.Count"/> when available.
+		/// </summary>
+		private static int GetItemsCount(IEnumerable items)
+			=> items switch
+			{
+				null => 0,
+				ICollection collection => collection.Count,
+				_ => items.Cast<object>().Count()
+			};
 
 		private void UpdateRealizedContainersSelection()
 		{
@@ -672,6 +813,16 @@ namespace Microsoft.UI.Xaml.Controls
 
 		private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
 		{
+			if (_suppressContainerUpdateOnSelectionChanged)
+			{
+				// Bulk range operations raise one SelectionChanged after having already updated every
+				// realized container; replaying each added/removed item here is O(n²) for large ranges and
+				// wrong for duplicate-equal items. Consume the flag and return: user handlers subscribed to
+				// this event still run, and re-entrant events raised from them are processed normally.
+				_suppressContainerUpdateOnSelectionChanged = false;
+				return;
+			}
+
 			// In Single mode, we respond to SelectedIndex changing, which is more reliable if there are duplicate items
 			if (IsSelectionMultiple)
 			{
@@ -1461,6 +1612,12 @@ namespace Microsoft.UI.Xaml.Controls
 
 		internal override bool IsSelected(int index)
 		{
+			if (index < 0)
+			{
+				// -1 is "no index" (e.g. SelectedIndex when nothing is selected): never selected.
+				return false;
+			}
+
 			if (SelectionMode == ListViewSelectionMode.None)
 			{
 				return false;
