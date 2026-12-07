@@ -328,6 +328,49 @@ namespace Microsoft.UI.Xaml.Controls
 					ClearedItems = previous;
 				}
 			}
+
+			/// <summary>
+			/// Appends a batch of items with a single collection change notification.
+			/// </summary>
+			internal void AddRange(IList<object> items)
+			{
+				if (items.Count == 0)
+				{
+					return;
+				}
+
+				CheckReentrancy();
+				var startingIndex = Count;
+				foreach (var item in items)
+				{
+					Items.Add(item);
+				}
+
+				OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+				OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+				OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Add, items, startingIndex));
+			}
+
+			/// <summary>
+			/// Removes a batch of items with a single collection change notification.
+			/// </summary>
+			internal void RemoveRange(IList<object> items)
+			{
+				if (items.Count == 0)
+				{
+					return;
+				}
+
+				CheckReentrancy();
+				foreach (var item in items)
+				{
+					Items.Remove(item);
+				}
+
+				OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+				OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+				OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Remove, items, -1));
+			}
 		}
 
 		private void TryUpdateSelectorItemIsSelected(object[] items, bool isSelected)
@@ -349,6 +392,167 @@ namespace Microsoft.UI.Xaml.Controls
 			finally
 			{
 				_modifyingSelectionInternally = false;
+			}
+		}
+
+		/// <summary>
+		/// Selects all the items in the view.
+		/// </summary>
+		/// <remarks>
+		/// As on WinUI, <see cref="SelectAll"/> must only be called when <see cref="ListViewBase.SelectionMode"/> is
+		/// <see cref="ListViewSelectionMode.Multiple"/> or <see cref="ListViewSelectionMode.Extended"/>; otherwise an exception is thrown.
+		/// </remarks>
+		public void SelectAll()
+		{
+			var items = GetItems();
+			var itemCount = items?.Cast<object>().Count() ?? 0;
+
+			SelectRange(new ItemIndexRange(0, (uint)itemCount));
+		}
+
+		/// <summary>
+		/// Selects a block of items described by the <see cref="ItemIndexRange"/>.
+		/// </summary>
+		/// <remarks>
+		/// As on WinUI, this method must only be called when <see cref="ListViewBase.SelectionMode"/> is
+		/// <see cref="ListViewSelectionMode.Multiple"/> or <see cref="ListViewSelectionMode.Extended"/>; otherwise an exception is thrown.
+		/// Items in the range are selected regardless of their original selection state, and items outside of the
+		/// range keep their selection state.
+		/// </remarks>
+		public void SelectRange(ItemIndexRange itemIndexRange)
+			=> SelectRangeImpl(itemIndexRange, select: true);
+
+		/// <summary>
+		/// Deselects a block of items described by the <see cref="ItemIndexRange"/>.
+		/// </summary>
+		/// <remarks>
+		/// Items in the range are deselected regardless of their original selection state, and items outside of the
+		/// range keep their selection state.
+		/// </remarks>
+		public void DeselectRange(ItemIndexRange itemIndexRange)
+			=> SelectRangeImpl(itemIndexRange, select: false);
+
+		private void SelectRangeImpl(ItemIndexRange itemIndexRange, bool select)
+		{
+			if (itemIndexRange is null)
+			{
+				throw new ArgumentNullException(nameof(itemIndexRange));
+			}
+
+			if (select && SelectionMode is not (ListViewSelectionMode.Multiple or ListViewSelectionMode.Extended))
+			{
+				throw new InvalidOperationException(
+					$"{nameof(SelectRange)} and {nameof(SelectAll)} must only be called when SelectionMode is Multiple or Extended.");
+			}
+
+			if (DataSourceAsSelectionInfo is { })
+			{
+				// The data source owns the selection: ranges are delegated to it, and a single SelectionChanged
+				// is raised without added/removed payloads, as SelectedItems is not updated for such sources.
+				InvokeDataSourceRangeSelection(select, itemIndexRange.FirstIndex, itemIndexRange.Length);
+				return;
+			}
+
+			if (select && itemIndexRange.Length == 0)
+			{
+				return;
+			}
+
+			var items = GetItems();
+			if (items == null)
+			{
+				return;
+			}
+
+			// The range is resolved in a single pass over the source; out-of-source bounds are ignored.
+			var firstIndex = Math.Max(0, itemIndexRange.FirstIndex);
+			var lastIndex = itemIndexRange.FirstIndex + (int)itemIndexRange.Length - 1;
+
+			var currentSelection = new HashSet<object>(SelectedItems);
+			var additions = new List<object>();
+			var removals = new List<object>();
+			var newSelectedIndex = -1;
+			object newSelectedItem = null;
+
+			var index = 0;
+			foreach (var item in items)
+			{
+				var wasSelected = currentSelection.Remove(item);
+				var isSelected = select
+					? index >= firstIndex && index <= lastIndex
+					: wasSelected && !(index >= firstIndex && index <= lastIndex);
+
+				if (isSelected)
+				{
+					if (!wasSelected)
+					{
+						additions.Add(item);
+					}
+
+					if (newSelectedIndex == -1)
+					{
+						newSelectedIndex = index;
+						newSelectedItem = item;
+					}
+				}
+				else if (wasSelected)
+				{
+					removals.Add(item);
+				}
+
+				index++;
+			}
+
+			if (additions.Count == 0 && removals.Count == 0)
+			{
+				// The selection does not change: no property update and no event.
+				return;
+			}
+
+			try
+			{
+				_modifyingSelectionInternally = true;
+				_isUpdatingSelection = true;
+
+				var selectedItemsCollection = (SelectedItemsCollection)SelectedItems;
+				if (removals.Count > 0)
+				{
+					selectedItemsCollection.RemoveRange(removals);
+				}
+
+				if (additions.Count > 0)
+				{
+					selectedItemsCollection.AddRange(additions);
+				}
+
+				SelectedItem = newSelectedItem;
+				SelectedIndex = newSelectedIndex;
+
+				UpdateSelectedValue();
+
+				// Only realized containers are updated here. Containers realized later read their selection
+				// from SelectedItems in Selector.PrepareContainerForItemOverride.
+				UpdateRealizedContainersSelection();
+			}
+			finally
+			{
+				_modifyingSelectionInternally = false;
+				_isUpdatingSelection = false;
+			}
+
+			InvokeSelectionChanged(removals.ToObjectArray(), additions.ToObjectArray());
+		}
+
+		private void UpdateRealizedContainersSelection()
+		{
+			foreach (var container in MaterializedContainers)
+			{
+				if (container is SelectorItem selectorItem
+					&& container.GetValue(ItemsControl.IndexForItemContainerProperty) is int index
+					&& index != -1)
+				{
+					selectorItem.IsSelected = IsSelected(index);
+				}
 			}
 		}
 
@@ -1271,7 +1475,9 @@ namespace Microsoft.UI.Xaml.Controls
 			}
 			else if (SelectionMode is ListViewSelectionMode.Multiple or ListViewSelectionMode.Extended)
 			{
-				return SelectedItems.Any(item => IndexFromItem(item).Equals(index));
+				// Checking the item at the index avoids an O(SelectedItems x Items) scan of IndexFromItem
+				// per realized container when large ranges are selected.
+				return SelectedIndex == index || SelectedItems.Contains(ItemFromIndex(index));
 			}
 			else
 			{

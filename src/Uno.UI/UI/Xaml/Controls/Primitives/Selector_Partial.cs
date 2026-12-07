@@ -35,7 +35,7 @@ partial class Selector
 	/// <param name="firstIndex"></param>
 	/// <param name="length"></param>
 	/// <remarks>Caller must ensure m_tpDataSourceAsSelectionInfo is not null.</remarks>
-	private void InvokeDataSourceRangeSelection(bool select, int firstIndex, uint length)
+	private protected void InvokeDataSourceRangeSelection(bool select, int firstIndex, uint length)
 	{
 		// Before the end of the function, we call UpdateVisibleAndCachedItemsSelectionAndVisualState
 		// This function updates the IsSelected property of the SelectorItem

@@ -5931,6 +5931,217 @@ namespace Uno.UI.RuntimeTests.Tests.Windows_UI_Xaml_Controls
 			return transform.TransformPoint(new Point()).Y;
 		}
 
+		[TestMethod]
+		[RunsOnUIThread]
+		public async Task When_SelectAll_All_Items_Selected_With_One_SelectionChanged()
+		{
+			var source = Enumerable.Range(0, 10_000).ToArray();
+			var sut = new ListView { ItemsSource = source, SelectionMode = ListViewSelectionMode.Multiple };
+			var changes = new List<SelectionChangedEventArgs>();
+			sut.SelectionChanged += (_, args) => changes.Add(args);
+
+			WindowHelper.WindowContent = sut;
+			try
+			{
+				await WindowHelper.WaitForIdle();
+
+				sut.SelectAll();
+
+				Assert.HasCount(1, changes);
+				Assert.HasCount(10_000, sut.SelectedItems);
+				// SelectRange adds in source order, so the selection matches the source exactly.
+				Assert.IsTrue(source.SequenceEqual(sut.SelectedItems.Cast<int>()));
+				Assert.HasCount(10_000, changes[0].AddedItems);
+				Assert.IsEmpty(changes[0].RemovedItems);
+				Assert.AreSame(source[0], sut.SelectedItem);
+				Assert.AreEqual(0, sut.SelectedIndex);
+				Assert.IsTrue(sut.ContainerFromIndex(0) is ListViewItem { IsSelected: true });
+			}
+			finally
+			{
+				WindowHelper.WindowContent = null;
+			}
+		}
+
+		[TestMethod]
+		[RunsOnUIThread]
+		public void When_SelectRange_Adds_To_Existing_Selection()
+		{
+			var source = Enumerable.Range(0, 10).ToArray();
+			var sut = new ListView { ItemsSource = source, SelectionMode = ListViewSelectionMode.Multiple };
+			var changes = new List<SelectionChangedEventArgs>();
+			sut.SelectionChanged += (_, args) => changes.Add(args);
+
+			sut.SelectedItems.Add(source[1]);
+			sut.SelectRange(new ItemIndexRange(4, 3));
+
+			Assert.HasCount(2, changes);
+			Assert.HasCount(4, sut.SelectedItems);
+			Assert.AreSame(source[1], sut.SelectedItem);
+			Assert.AreEqual(1, sut.SelectedIndex);
+			Assert.HasCount(3, changes[1].AddedItems);
+			Assert.IsEmpty(changes[1].RemovedItems);
+			CollectionAssert.AreEqual(new[] { source[4], source[5], source[6] }, changes[1].AddedItems.ToArray());
+		}
+
+		[TestMethod]
+		[RunsOnUIThread]
+		public void When_DeselectRange_Removes_Only_The_Range()
+		{
+			var source = Enumerable.Range(0, 10).ToArray();
+			var sut = new ListView { ItemsSource = source, SelectionMode = ListViewSelectionMode.Multiple };
+			var changes = new List<SelectionChangedEventArgs>();
+			sut.SelectionChanged += (_, args) => changes.Add(args);
+
+			sut.SelectAll();
+			changes.Clear();
+
+			sut.DeselectRange(new ItemIndexRange(2, 3));
+
+			Assert.HasCount(1, changes);
+			Assert.HasCount(7, sut.SelectedItems);
+			CollectionAssert.AreEquivalent(
+				new[] { source[0], source[1], source[5], source[6], source[7], source[8], source[9] },
+				sut.SelectedItems.ToArray());
+			Assert.AreSame(source[0], sut.SelectedItem);
+			Assert.AreEqual(0, sut.SelectedIndex);
+			Assert.HasCount(3, changes[0].RemovedItems);
+			Assert.IsEmpty(changes[0].AddedItems);
+			CollectionAssert.AreEqual(new[] { source[2], source[3], source[4] }, changes[0].RemovedItems.ToArray());
+		}
+
+		[TestMethod]
+		[RunsOnUIThread]
+		public void When_Range_Selection_Repeated_No_SelectionChanged()
+		{
+			var source = Enumerable.Range(0, 100).ToArray();
+			var sut = new ListView { ItemsSource = source, SelectionMode = ListViewSelectionMode.Multiple };
+			var changes = new List<SelectionChangedEventArgs>();
+			sut.SelectionChanged += (_, args) => changes.Add(args);
+
+			sut.SelectAll();
+			Assert.HasCount(1, changes);
+			changes.Clear();
+
+			sut.SelectAll();
+			sut.SelectRange(new ItemIndexRange(0, 100));
+			sut.DeselectRange(new ItemIndexRange(60, 1000));
+
+			Assert.IsEmpty(changes);
+			Assert.HasCount(100, sut.SelectedItems);
+		}
+
+		[TestMethod]
+		[RunsOnUIThread]
+		public void When_SelectAll_Or_SelectRange_In_Single_Or_None_Mode_Throws()
+		{
+			var source = Enumerable.Range(0, 5).ToArray();
+			var single = new ListView { ItemsSource = source, SelectionMode = ListViewSelectionMode.Single };
+
+			Action act = () => single.SelectAll();
+			act.Should().Throw<InvalidOperationException>();
+			act = () => single.SelectRange(new ItemIndexRange(0, 2));
+			act.Should().Throw<InvalidOperationException>();
+			Assert.IsEmpty(single.SelectedItems);
+
+			var none = new ListView { ItemsSource = source, SelectionMode = ListViewSelectionMode.None };
+			act = () => none.SelectAll();
+			act.Should().Throw<InvalidOperationException>();
+			act = () => none.SelectRange(new ItemIndexRange(0, 2));
+			act.Should().Throw<InvalidOperationException>();
+			Assert.IsEmpty(none.SelectedItems);
+		}
+
+		[TestMethod]
+		[RunsOnUIThread]
+		public void When_DeselectRange_In_Single_Mode_Clears_Covered_Selection()
+		{
+			var source = Enumerable.Range(0, 5).ToArray();
+			var sut = new ListView { ItemsSource = source, SelectionMode = ListViewSelectionMode.Single };
+
+			sut.SelectedIndex = 2;
+
+			var changes = new List<SelectionChangedEventArgs>();
+			sut.SelectionChanged += (_, args) => changes.Add(args);
+
+			sut.DeselectRange(new ItemIndexRange(0, 3));
+
+			Assert.HasCount(1, changes);
+			Assert.AreSame(source[2], changes[0].RemovedItems.Single());
+			Assert.AreEqual(-1, sut.SelectedIndex);
+			Assert.IsNull(sut.SelectedItem);
+
+			sut.SelectedIndex = 3;
+			changes.Clear();
+			sut.DeselectRange(new ItemIndexRange(0, 2));
+
+			Assert.IsEmpty(changes);
+			Assert.AreEqual(3, sut.SelectedIndex);
+		}
+
+		[TestMethod]
+		[RunsOnUIThread]
+		public async Task When_SelectAll_Containers_Realized_After_Scroll_Are_Selected()
+		{
+			var container = new Grid { Height = 200, Width = 200 };
+			var source = Enumerable.Range(0, 500).ToArray();
+			var list = new ListView
+			{
+				ItemsSource = source,
+				SelectionMode = ListViewSelectionMode.Multiple,
+				ItemTemplate = new DataTemplate(() => new Border { Height = 50, Child = new TextBlock() })
+			};
+			container.Children.Add(list);
+
+			WindowHelper.WindowContent = container;
+			try
+			{
+				await WindowHelper.WaitForIdle();
+
+				var scroll = list.FindFirstDescendant<ScrollViewer>();
+				Assert.IsNotNull(scroll);
+
+				var changes = new List<SelectionChangedEventArgs>();
+				list.SelectionChanged += (_, args) => changes.Add(args);
+
+				list.SelectAll();
+				Assert.HasCount(1, changes);
+				changes.Clear();
+
+				Assert.IsTrue(list.ContainerFromIndex(0) is ListViewItem { IsSelected: true });
+
+				scroll.ChangeView(null, 1_000_000, null, disableAnimation: true);
+				await WindowHelper.WaitForIdle();
+
+				Assert.IsEmpty(changes);
+				Assert.HasCount(500, list.SelectedItems);
+				Assert.IsTrue(list.ContainerFromIndex(499) is ListViewItem { IsSelected: true });
+			}
+			finally
+			{
+				WindowHelper.WindowContent = null;
+			}
+		}
+
+		[TestMethod]
+		[RunsOnUIThread]
+		public void When_SelectAll_Grouped_Source_Selects_Flattened_Items()
+		{
+			var groups = new[] { "a1", "a2", "b1", "b2" }.GroupBy(s => s[0].ToString()).ToArray();
+			var flattened = groups.SelectMany(g => g).ToArray();
+			var cvs = new CollectionViewSource { Source = groups, IsSourceGrouped = true };
+			var sut = new ListView { ItemsSource = cvs.View, SelectionMode = ListViewSelectionMode.Multiple };
+			var changes = new List<SelectionChangedEventArgs>();
+			sut.SelectionChanged += (_, args) => changes.Add(args);
+
+			sut.SelectAll();
+
+			Assert.HasCount(1, changes);
+			CollectionAssert.AreEquivalent(flattened, sut.SelectedItems.ToArray());
+			Assert.HasCount(flattened.Length, changes[0].AddedItems);
+			Assert.AreSame(flattened[0], sut.SelectedItem);
+		}
+
 		private bool ApproxEquals(double value1, double value2) => Math.Abs(value1 - value2) <= 2;
 
 		private async Task AssertCollectedReference(WeakReference reference)
