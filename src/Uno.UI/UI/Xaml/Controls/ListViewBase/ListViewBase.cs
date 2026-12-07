@@ -360,7 +360,7 @@ namespace Microsoft.UI.Xaml.Controls
 				// passing the list as object would match (action, changedItem, index) instead and the
 				// whole batch would surface as a single element in NewItems[0]. The list is always a
 				// List<object> built by the bulk selection path, which implements both interfaces.
-				OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Add, (System.Collections.IList)items, startingIndex));
+				OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Add, (global::System.Collections.IList)items, startingIndex));
 			}
 
 			/// <summary>
@@ -393,7 +393,7 @@ namespace Microsoft.UI.Xaml.Controls
 				OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
 				OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
 				// Cast to non-generic IList for the (action, changedItems, index) overload, as in AddRange.
-				OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Remove, (System.Collections.IList)items, -1));
+				OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Remove, (global::System.Collections.IList)items, -1));
 			}
 		}
 
