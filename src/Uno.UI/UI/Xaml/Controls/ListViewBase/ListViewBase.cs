@@ -569,6 +569,29 @@ namespace Microsoft.UI.Xaml.Controls
 				index++;
 			}
 
+			if (newSelectedIndex != -1 && !currentSelection.Contains(newSelectedItem))
+			{
+				// A duplicate-equal item later in the source was deselected after the first selected index
+				// was captured, so that item is no longer selected: pick the first item still selected.
+				newSelectedIndex = -1;
+				newSelectedItem = null;
+				if (currentSelection.Count > 0)
+				{
+					var scanIndex = 0;
+					foreach (var item in items)
+					{
+						if (currentSelection.Contains(item))
+						{
+							newSelectedIndex = scanIndex;
+							newSelectedItem = item;
+							break;
+						}
+
+						scanIndex++;
+					}
+				}
+			}
+
 			if (additions.Count == 0 && removals.Count == 0)
 			{
 				// The selection does not change: no property update and no event.

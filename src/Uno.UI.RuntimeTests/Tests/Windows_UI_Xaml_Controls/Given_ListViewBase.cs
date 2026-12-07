@@ -6159,7 +6159,8 @@ namespace Uno.UI.RuntimeTests.Tests.Windows_UI_Xaml_Controls
 			Assert.AreEqual(NotifyCollectionChangedAction.Add, collectionChanges[0].Action);
 			// The batch must surface as one change with one element per item, not the whole list as NewItems[0].
 			Assert.HasCount(4, collectionChanges[0].NewItems);
-			Assert.AreEqual(3, collectionChanges[0].NewStartingIndex);
+			// NewStartingIndex is the position in SelectedItems (empty before the call), not the source index.
+			Assert.AreEqual(0, collectionChanges[0].NewStartingIndex);
 			CollectionAssert.AreEqual(new[] { source[3], source[4], source[5], source[6] }, collectionChanges[0].NewItems.Cast<object>().ToArray());
 
 			collectionChanges.Clear();
@@ -6206,8 +6207,9 @@ namespace Uno.UI.RuntimeTests.Tests.Windows_UI_Xaml_Controls
 			sut.SelectRange(new ItemIndexRange(3, uint.MaxValue));
 
 			Assert.HasCount(1, changes);
-			Assert.HasCount(500, sut.SelectedItems);
-			Assert.HasCount(500, changes[0].AddedItems);
+			// Indices 3..499 of a 500-item source.
+			Assert.HasCount(497, sut.SelectedItems);
+			Assert.HasCount(497, changes[0].AddedItems);
 			Assert.IsEmpty(changes[0].RemovedItems);
 			Assert.AreEqual(3, sut.SelectedIndex);
 		}
@@ -6277,6 +6279,20 @@ namespace Uno.UI.RuntimeTests.Tests.Windows_UI_Xaml_Controls
 			Assert.IsEmpty(changes[0].AddedItems);
 			Assert.HasCount(2, sut.SelectedItems);
 			CollectionAssert.AreEquivalent(new[] { "b", "c" }, sut.SelectedItems.ToArray());
+			// SelectedIndex/SelectedItem must not keep pointing at the deselected "a" at index 0.
+			Assert.AreEqual(1, sut.SelectedIndex);
+			Assert.AreEqual("b", sut.SelectedItem);
+
+			changes.Clear();
+
+			// Deselecting the only remaining selection through its later duplicate clears SelectedIndex.
+			var single = new ListView { ItemsSource = new[] { "a", "b", "a" }, SelectionMode = ListViewSelectionMode.Multiple };
+			single.SelectRange(new ItemIndexRange(0, 1));
+			Assert.AreEqual(0, single.SelectedIndex);
+			single.DeselectRange(new ItemIndexRange(2, 1));
+			Assert.IsEmpty(single.SelectedItems);
+			Assert.AreEqual(-1, single.SelectedIndex);
+			Assert.IsNull(single.SelectedItem);
 		}
 
 		[TestMethod]
