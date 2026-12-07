@@ -104,7 +104,7 @@ jobs:
           key: ${{ runner.os }}-wayland-host-${{ steps.dotnet.outputs.dotnet-version }}-${{ hashFiles('source/**/packages.lock.json', 'source/**/*.props', 'source/**/*.targets', 'source/**/*.csproj', 'source/**/global.json', 'source/**/nuget.config', 'ci-tools/build/wayland-ci/host-tests.targets') }}
           restore-keys: ${{ runner.os }}-wayland-host-${{ steps.dotnet.outputs.dotnet-version }}-
       - name: Install native Linux dependencies
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y \
@@ -158,7 +158,7 @@ jobs:
           key: ${{ runner.os }}-wayland-port-${{ steps.dotnet.outputs.dotnet-version }}-${{ hashFiles('source/**/packages.lock.json', 'source/**/*.props', 'source/**/*.targets', 'source/**/*.csproj', 'source/**/global.json', 'source/**/nuget.config', 'ci-tools/build/wayland-ci/host-tests.targets') }}
           restore-keys: ${{ runner.os }}-wayland-port-${{ steps.dotnet.outputs.dotnet-version }}-
       - name: Install native Linux dependencies
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y \
@@ -279,7 +279,7 @@ jobs:
           key: ${{ runner.os }}-wayland-runtime-${{ steps.dotnet.outputs.dotnet-version }}-${{ hashFiles('source/**/packages.lock.json', 'source/**/*.props', 'source/**/*.targets', 'source/**/*.csproj', 'source/**/global.json', 'source/**/nuget.config', 'ci-tools/build/wayland-ci/host-tests.targets') }}
           restore-keys: ${{ runner.os }}-wayland-runtime-${{ steps.dotnet.outputs.dotnet-version }}-
       - name: Install native Linux dependencies
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y \
